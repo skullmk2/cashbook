@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=3';
+import * as C from './core.js?v=4';
 
 const { won, esc, pad, rid } = C;
 
@@ -460,7 +460,7 @@ function viewStats() {
     <div class="seg"><button class="${S.statMode === 'month' ? 'on' : ''}" data-act="statmode" data-v="month">월</button><button class="${S.statMode === 'year' ? 'on' : ''}" data-act="statmode" data-v="year">연</button></div>
   </div>
   <div class="wrap">
-    <div class="seg full" style="margin-bottom:10px">${[['stat', '통계'], ['budget', '예산'], ['memo', '내용']].map(([k, n]) => `<button class="${S.statTab === k ? 'on' : ''}" data-act="stattab" data-v="${k}">${n}</button>`).join('')}</div>
+    <div class="row" style="margin-bottom:10px;gap:8px"><div class="seg full grow">${[['stat', '통계'], ['budget', '예산'], ['memo', '내용']].map(([k, n]) => `<button class="${S.statTab === k ? 'on' : ''}" data-act="stattab" data-v="${k}">${n}</button>`).join('')}</div><button class="btn sm sub" data-act="statcopy">복사</button></div>
     ${S.statTab === 'budget' ? '' : `<div class="kindtabs"><button class="${kind === 'i' ? 'on inc' : ''}" data-act="statkind" data-v="i">수입 <b class="num">${won(sum.inc)}</b>원</button><button class="${kind === 'e' ? 'on exp' : ''}" data-act="statkind" data-v="e">지출 <b class="num">${won(sum.exp)}</b>원</button></div>`}
     ${body}
   </div>`;
@@ -598,6 +598,59 @@ function openCatDetail(cat) {
       <div class="muted" style="margin:4px 4px 8px">${S.statMode === 'month' ? ymLabel(S.statYm) : S.statYear + '년'} 내역 ${list.length}건 · ${won(list.reduce((s, r) => s + r.amt, 0))}원</div>
       ${dayBlocks(list, ex)}`;
   });
+}
+
+// ---------------- 통계 복사 ----------------
+function statCopyData() {
+  const R = statRange();
+  const ex = S.cfg.statsExclude;
+  const kind = S.statKind;
+  const kn = kind === 'i' ? '수입' : '지출';
+  const pct = (v, t) => (t ? (v / t * 100).toFixed(1) : '0.0') + '%';
+  if (S.statTab === 'budget') {
+    const B = budgetCalc(R.from, R.to, R.factor);
+    if (!B.items.length) return null;
+    const text = [`🎯 ${R.label} 예산`, `전체 ${won(B.total)}원 중 ${won(B.spentAll)}원 사용 (${Math.round(B.pct)}%) · ${B.left >= 0 ? `${won(B.left)}원 남음` : `${won(-B.left)}원 초과`}`, '',
+      ...B.items.map(x => `· ${x.b.name} ${won(x.spent)} / ${won(x.amount)}원 (${Math.round(x.pct)}%) · ${x.left >= 0 ? `${won(x.left)} 남음` : `${won(-x.left)} 초과`}`)].join('\n');
+    const tsv = [['항목', '예산', '사용', '남음', '사용률'].join('\t'), ['전체', B.total, B.spentAll, B.left, Math.round(B.pct) + '%'].join('\t'),
+      ...B.items.map(x => [x.b.name, x.amount, x.spent, x.left, Math.round(x.pct) + '%'].join('\t'))].join('\n');
+    return { text, tsv };
+  }
+  if (S.statTab === 'memo') {
+    const rows = C.byMemo(S.all, R.from, R.to, kind, ex);
+    rows.sort((a, b) => S.memoSort === 'amt' ? b.amt - a.amt || b.cnt - a.cnt : b.cnt - a.cnt || b.amt - a.amt);
+    if (!rows.length) return null;
+    const total = rows.reduce((s, o) => s + o.amt, 0);
+    const text = [`🧾 ${R.label} ${kn} 내용별 (${S.memoSort === 'amt' ? '금액순' : '건수순'})`, `합계 ${won(total)}원`, '',
+      ...rows.map((o, i) => `${i + 1}. ${o.key} ${o.cnt}건 ${won(o.amt)}원`)].join('\n');
+    const tsv = [['내용', '건수', '금액'].join('\t'), ...rows.map(o => [o.key, o.cnt, o.amt].join('\t'))].join('\n');
+    return { text, tsv };
+  }
+  const bc = C.byCategory(S.all, R.from, R.to, kind, ex);
+  if (!bc.rows.length) return null;
+  const text = [`📊 ${R.label} ${kn} ${won(bc.total)}원`, '', ...bc.rows.map(([c, v], i) => `${i + 1}. ${c} ${won(v)}원 (${pct(v, bc.total)})`)].join('\n');
+  const tsv = [['분류', '금액', '비율'].join('\t'), ...bc.rows.map(([c, v]) => [c, v, pct(v, bc.total)].join('\t')), ['합계', bc.total, '100%'].join('\t')].join('\n');
+  return { text, tsv };
+}
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {
+    const ta = document.createElement('textarea');
+    ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch { ok = false; }
+    ta.remove(); return ok;
+  }
+}
+function openStatCopy() {
+  const d = statCopyData();
+  if (!d) { toast('복사할 내용이 없어요'); return; }
+  const el = openSheet('복사', () => `
+    <div class="grid2" style="margin-bottom:10px"><button class="btn" data-act="cp_text">글자로 복사<br><small>카톡·메모</small></button><button class="btn sub" data-act="cp_tsv">표로 복사<br><small>엑셀·구글 시트</small></button></div>
+    <div class="card"><div class="muted" style="margin-bottom:6px">미리보기 (글자)</div><pre style="white-space:pre-wrap;margin:0;font:inherit;font-size:13px">${esc(d.text.split('\n').slice(0, 14).join('\n'))}${d.text.split('\n').length > 14 ? '\n…' : ''}</pre></div>`);
+  el._local = {
+    cp_text: async () => { const ok = await copyText(d.text); closeSheet(); toast(ok ? '복사했어요. 카톡이나 메모에 붙여넣으세요' : '복사하지 못했어요'); },
+    cp_tsv: async () => { const ok = await copyText(d.tsv); closeSheet(); toast(ok ? '복사했어요. 엑셀·시트 첫 칸에 붙여넣으세요' : '복사하지 못했어요'); },
+  };
 }
 
 // ---------------- 예산 ----------------
@@ -1756,6 +1809,7 @@ document.addEventListener('click', async e => {
     case 'openmonth': S.openMonth = S.openMonth === t.dataset.v ? null : t.dataset.v; S._keepScroll = true; render(); break;
     case 'weekgo': S.ym = t.dataset.v.slice(0, 7); S.listMode = 'day'; render(); break;
     case 'stattab': S.statTab = t.dataset.v; render(); break;
+    case 'statcopy': openStatCopy(); break;
     case 'memosort': S.memoSort = t.dataset.v; S._keepScroll = true; render(); break;
     case 'memodetail': openMemoDetail(t.dataset.v); break;
     case 'gobudget': S.tab = 'stats'; S.statTab = 'budget'; S.statMode = 'month'; while (sheets.children.length) closeSheet(); window.scrollTo(0, 0); render(); break;
