@@ -136,38 +136,77 @@ export function cardPerformance(list, cardId, period) {
   return { total: s, items };
 }
 
+const splitKw = v => String(v || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
 export function benefitMatches(b, r) {
+  const memo = ((r.m || '') + ' ' + (r.x || '')).toLowerCase();
+  if (splitKw(b.exKeywords).some(k => memo.includes(k))) return false;
   const cats = b.cats || [];
-  const kws = String(b.keywords || '').split(',').map(x => x.trim()).filter(Boolean);
+  const kws = splitKw(b.keywords);
   if (!cats.length && !kws.length) return true;
   if (cats.includes(r.c)) return true;
-  const memo = (r.m || '') + ' ' + (r.x || '');
   return kws.some(k => memo.includes(k));
 }
+export function benefitOn(b, cs) {
+  if (!b.group) return true;
+  return String((cs.choices || {})[b.group] ?? '') === String(b.choice);
+}
+// 전월실적 구간 값: [[실적, 값], ...] 중 실적 이상인 가장 높은 구간
+export function tierValue(tiers, perf, dflt) {
+  if (!Array.isArray(tiers) || !tiers.length) return dflt;
+  let v = 0;
+  for (const [min, val] of [...tiers].sort((x, y) => x[0] - y[0])) if (perf >= Number(min)) v = Number(val);
+  return v;
+}
+export function benefitLimits(b, prevPerf) {
+  const cap = tierValue(b.capTiers, prevPerf, Number(b.cap) || 0);
+  const maxCount = tierValue(b.countTiers, prevPerf, Number(b.maxCount) || 0);
+  return { cap, maxCount };
+}
 
+// 결과: total = 할인 합계, point = 적립 합계, perk = 기타 혜택(멤버십 등) 금액
 export function calcBenefits(list, card, period, prevPerf) {
   const cs = card.card || {};
-  const res = [];
-  let total = 0;
-  for (const b of cs.benefits || []) {
+  const exCats = cs.exCats || [];
+  const txs = list.filter(r => r.k === 'e' && r.a === card.id && r.amt > 0 && r.t.slice(0, 10) >= period[0] && r.t.slice(0, 10) <= period[1] && !exCats.includes(r.c))
+    .sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : 0));
+  const claimed = new Set();
+  const rows = [];
+  const run = (b, pool) => {
     const active = !(Number(b.minPerf) > 0) || prevPerf >= Number(b.minPerf);
-    let amt = 0, count = 0;
-    if (active) {
-      for (const r of list) {
-        if (r.k !== 'e' || r.a !== card.id || r.amt <= 0) continue;
-        const d = r.t.slice(0, 10);
-        if (d < period[0] || d > period[1]) continue;
+    const { cap, maxCount } = benefitLimits(b, prevPerf);
+    let amt = 0, count = 0, base = 0;
+    const items = [];
+    if (b.type === 'monthly') {
+      if (active) amt = Number(b.value) || 0;
+    } else {
+      for (const r of pool) {
+        if (Number(b.minAmt) > 0 && r.amt < Number(b.minAmt)) continue;
         if (!benefitMatches(b, r)) continue;
-        count++;
-        if (b.type === 'fixed') amt += Number(b.value) || 0;
-        else amt += Math.floor(r.amt * (Number(b.value) || 0) / 100);
+        claimed.add(r.id);
+        if (!active) { count++; continue; }
+        if (maxCount && count >= maxCount) { count++; items.push({ r, v: 0 }); continue; }
+        let v = b.type === 'fixed' ? Math.min(Number(b.value) || 0, r.amt) : Math.floor(r.amt * (Number(b.value) || 0) / 100);
+        if (cap > 0) v = Math.max(0, Math.min(v, cap - amt));
+        amt += v; base += r.amt; count++;
+        items.push({ r, v });
       }
-      if (Number(b.cap) > 0) amt = Math.min(amt, Number(b.cap));
     }
-    total += amt;
-    res.push({ b, active, amt, count });
+    return { b, active, amt, count, base, cap, maxCount, items, kind: b.kind || 'discount' };
+  };
+  const on = (cs.benefits || []).filter(b => benefitOn(b, cs));
+  for (const b of on) if (!b.base) rows.push(run(b, txs));
+  for (const b of on) if (b.base) rows.push(run(b, txs.filter(r => !claimed.has(r.id))));
+  // 원래 순서대로
+  rows.sort((x, y) => on.indexOf(x.b) - on.indexOf(y.b));
+  let total = 0, point = 0, perk = 0;
+  for (const r of rows) { if (r.kind === 'point') point += r.amt; else if (r.kind === 'perk') perk += r.amt; else total += r.amt; }
+  let capped = false;
+  const tc = Number(cs.totalCap) || 0;
+  if (tc > 0) {
+    if (total > tc) { total = tc; capped = true; }
+    if (point > tc) { point = tc; capped = true; }
   }
-  return { total, rows: res };
+  return { total, point, perk, rows, capped };
 }
 
 export function nextPayDate(payDay, from = todayStr()) {
