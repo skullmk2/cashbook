@@ -315,3 +315,83 @@ export function catColor(name) {
   const hues = [8, 28, 45, 95, 150, 175, 200, 220, 245, 270, 300, 330];
   return `hsl(${hues[h % hues.length]} 62% 52%)`;
 }
+
+// ---------- 카드값 결제 주기 ----------
+// 결제일 P에 나가는 금액 = 이용 기간 시작일 S 기준으로, P 직전에 끝난 기간의 사용액
+export function billPeriodFor(payDate, startDay = 1) {
+  return prevPeriod(periodOf(payDate, startDay), startDay);
+}
+
+// 지난 1년 카드값 결제(이체) 날짜 중 가장 많은 날
+export function inferPayDay(list, cardId, today = todayStr()) {
+  const from = ymd(new Date(parseDate(today).getTime() - 365 * 86400000));
+  const cnt = new Map();
+  for (const r of list) {
+    if (r.k !== 't' || r.to !== cardId || r.amt <= 0) continue;
+    const d = r.t.slice(0, 10);
+    if (d < from || d > today) continue;
+    const day = +d.slice(8, 10);
+    cnt.set(day, (cnt.get(day) || 0) + 1);
+  }
+  let best = null, bc = 0;
+  for (const [day, c] of cnt) if (c > bc || (c === bc && day < best)) { best = day; bc = c; }
+  return best;
+}
+
+// 기간 안의 카드 사용액 (선결제 태그는 이미 낸 돈이라 뺌)
+export function cardUsage(list, cardId, period) {
+  let s = 0;
+  for (const r of list) {
+    if (r.k !== 'e' || r.a !== cardId) continue;
+    const d = r.t.slice(0, 10);
+    if (d < period[0] || d > period[1]) continue;
+    if (r.tags && r.tags.includes('선결제')) continue;
+    s += r.amt;
+  }
+  return s;
+}
+
+// 카드 한 장의 결제 전 금액: 확정됐지만 아직 안 나간 것(pending) + 지금 쓰는 중(current)
+export function cardBills(list, card, today = todayStr()) {
+  const cs = card.card || {};
+  const payDay = Number(cs.payDay) || inferPayDay(list, card.id, today);
+  if (!payDay) return null;
+  const S = Number(cs.billStartDay) || 1;
+  const cur = periodOf(today, S);                 // 지금 쓰는 중인 기간
+  const prev = prevPeriod(cur, S);                // 직전에 끝난 기간
+  const payOf = p => {                            // 기간 p의 결제일: 기간이 끝난 뒤 처음 오는 결제일
+    const next = new Date(parseDate(p[1]).getTime() + 86400000);
+    return nextPayDate(payDay, ymd(next));
+  };
+  const prevPay = payOf(prev);
+  // 직전 기간 끝난 뒤 오늘까지 그 카드로 결제(이체)한 게 있으면 낸 것으로 봄
+  const paidAfter = list.some(r => r.k === 't' && r.to === card.id && r.amt > 0 && r.t.slice(0, 10) > prev[1] && r.t.slice(0, 10) <= today);
+  const pending = paidAfter ? null : { period: prev, payDate: prevPay, amt: cardUsage(list, card.id, prev), overdue: prevPay < today };
+  const current = { period: cur, payDate: payOf(cur), amt: cardUsage(list, card.id, cur) };
+  return { payDay, inferred: !Number(cs.payDay), pending: pending && pending.amt !== 0 ? pending : null, current };
+}
+
+// 통장 기준(현금 흐름): 수입 − (신용카드 말고 쓴 돈 + 그 달에 낸 카드값)
+export function cashFlow(list, assets, from, to, exclude) {
+  const credit = new Set(assets.filter(a => a.type === 'credit').map(a => a.id));
+  let inc = 0, spend = 0, cardPay = 0;
+  for (const r of list) {
+    const d = r.t.slice(0, 10);
+    if (d < from || d > to) continue;
+    if (r.k === 't') {
+      if (credit.has(r.to) && !credit.has(r.a)) cardPay += r.amt;
+      continue;
+    }
+    if (!isCounted(r, exclude)) continue;
+    if (r.k === 'i') inc += r.amt;
+    else if (r.k === 'e' && !credit.has(r.a)) spend += r.amt;
+  }
+  return { inc, spend, cardPay, out: spend + cardPay, net: inc - spend - cardPay };
+}
+
+// 그 카드값을 마지막으로 낸 계좌
+export function lastPayAccount(list, cardId) {
+  let best = null;
+  for (const r of list) if (r.k === 't' && r.to === cardId && (!best || r.t > best.t)) best = r;
+  return best ? best.a : null;
+}

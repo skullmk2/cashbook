@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js';
+import * as C from './core.js?v=2';
 
 const { won, esc, pad, rid } = C;
 
@@ -40,6 +40,7 @@ const S = {
   tab: 'list',
   ym: C.todayStr().slice(0, 7),
   listMode: 'day',
+  flow: 'use',
   selDay: null,
   filter: { a: null, c: null },
   statMode: 'month',
@@ -299,6 +300,8 @@ function viewList() {
   if (S.filter.a) list = list.filter(r => r.a === S.filter.a || r.to === S.filter.a);
   if (S.filter.c) list = list.filter(r => r.c === S.filter.c);
   const sum = C.sumPeriod(list, from, to, ex);
+  const flowOn = S.flow === 'cash' && !S.filter.a && !S.filter.c;
+  const cf = flowOn ? C.cashFlow(list, S.cfg.assets, from, to, ex) : null;
   const fl = [];
   if (S.filter.a) fl.push(`<button class="chip on" data-act="clearfilter" data-v="a">${esc(assetName(S.filter.a))} ✕</button>`);
   if (S.filter.c) fl.push(`<button class="chip on" data-act="clearfilter" data-v="c">${esc(S.filter.c)} ✕</button>`);
@@ -313,11 +316,20 @@ function viewList() {
     <button class="iconbtn" data-act="filter" title="필터">☰</button>
   </div>
   <div class="wrap">
-    <div class="card"><div class="summary">
-      <div><div class="k">수입</div><div class="v num inc">${won(sum.inc)}</div></div>
-      <div><div class="k">지출</div><div class="v num exp">${won(sum.exp)}</div></div>
-      <div><div class="k">합계</div><div class="v num">${won(sum.net)}</div></div>
-    </div></div>
+    <div class="card">
+      ${S.filter.a || S.filter.c ? '' : `<div class="row between" style="margin-bottom:8px"><span class="muted">${flowOn ? '통장에서 실제로 나간 돈 기준' : '카드를 쓴 날 기준'}</span><div class="seg"><button class="${!flowOn ? 'on' : ''}" data-act="flow" data-v="use">쓴 날</button><button class="${flowOn ? 'on' : ''}" data-act="flow" data-v="cash">통장</button></div></div>`}
+      ${flowOn ? `<div class="summary">
+        <div><div class="k">수입</div><div class="v num inc">${won(cf.inc)}</div></div>
+        <div><div class="k">나간 돈</div><div class="v num exp">${won(cf.out)}</div></div>
+        <div><div class="k">남은 돈</div><div class="v num">${won(cf.net)}</div></div>
+      </div>
+      <div class="progress-note">나간 돈 = 카드값 결제 ${won(cf.cardPay)} + 카드 말고 쓴 돈 ${won(cf.spend)}</div>` : `<div class="summary">
+        <div><div class="k">수입</div><div class="v num inc">${won(sum.inc)}</div></div>
+        <div><div class="k">지출</div><div class="v num exp">${won(sum.exp)}</div></div>
+        <div><div class="k">합계</div><div class="v num">${won(sum.net)}</div></div>
+      </div>`}
+    </div>
+    ${flowOn ? billsCard(true) : ''}
     <div class="row between" style="margin:2px 2px 10px">
       <div class="seg"><button class="${S.listMode === 'day' ? 'on' : ''}" data-act="listmode" data-v="day">일별</button><button class="${S.listMode === 'cal' ? 'on' : ''}" data-act="listmode" data-v="cal">달력</button></div>
       <div class="chips">${fl.join('')}</div>
@@ -504,6 +516,7 @@ function viewAssets() {
       <div><div class="k">순자산</div><div class="v num">${won(net)}</div></div>
     </div>
     <div class="progress-note">해지·숨김 자산은 합계에서 빠져요. 옛날 앱에서 가져온 기록은 시작 잔액이 없어서, 자산을 눌러 <b>현재 잔액 맞추기</b>를 한 번씩 해주세요.</div></div>
+    ${billsCard(false)}
     ${h}
   </div>`;
 }
@@ -557,6 +570,44 @@ async function doAdjust(id) {
   toast(`잔액조정 ${diff > 0 ? '+' : ''}${won(diff)}원 기록했어요`);
 }
 
+// ---------------- 결제 전 카드값 ----------------
+const mdLabel = d => `${+d.slice(5, 7)}/${+d.slice(8, 10)}`;
+const periodLabel = p => (p[0].slice(8) === '01' && +p[1].slice(8) === C.daysIn(+p[1].slice(0, 4), +p[1].slice(5, 7)) && p[0].slice(0, 7) === p[1].slice(0, 7))
+  ? `${+p[0].slice(5, 7)}월 사용분` : `${mdLabel(p[0])}~${mdLabel(p[1])} 사용분`;
+const dateSpan = ds => { const u = [...new Set(ds)].sort(); if (!u.length) return ''; return u.length === 1 ? mdLabel(u[0]) : `${mdLabel(u[0])}~${mdLabel(u[u.length - 1])}`; };
+function allBills() {
+  const rows = [], missing = [];
+  for (const a of activeAssets().filter(x => x.type === 'credit')) {
+    const b = C.cardBills(S.all, a);
+    if (!b) {
+      const [f, t] = monthRange(C.todayStr().slice(0, 7));
+      if (C.cardUsage(S.all, a.id, [f, t]) !== 0) missing.push(a);
+      continue;
+    }
+    rows.push({ a, b });
+  }
+  return { rows, missing };
+}
+function billsCard(compact) {
+  const { rows, missing } = allBills();
+  if (!rows.length && !missing.length) return '';
+  const pend = rows.filter(r => r.b.pending);
+  const pendSum = pend.reduce((s, r) => s + r.b.pending.amt, 0);
+  const curRows = rows.filter(r => r.b.current.amt !== 0);
+  const curSum = curRows.reduce((s, r) => s + r.b.current.amt, 0);
+  const pendLbl = pend.length ? `${dateSpan(pend.map(r => r.b.pending.payDate))} 결제 · ${periodLabel(pend[0].b.pending.period)}` : '';
+  const curLbl = curRows.length ? `${dateSpan(curRows.map(r => r.b.current.payDate))} 결제 예정 · ${periodLabel(curRows[0].b.current.period)}` : '';
+  const detail = rows.filter(r => r.b.pending || r.b.current.amt !== 0).map(r => `<tr><td>${esc(r.a.name)}${r.b.inferred ? '' : ''}</td><td class="num" style="text-align:right">${r.b.pending ? won(r.b.pending.amt) : '-'}</td><td class="num" style="text-align:right">${won(r.b.current.amt)}</td><td class="muted">${r.b.payDay}일${r.b.inferred ? '(추정)' : ''}</td></tr>`).join('');
+  return `<div class="card">
+    <div class="row between"><h3 style="margin:0">결제 전 카드값</h3><span class="num" style="font-weight:700">${won(pendSum + curSum)}</span></div>
+    ${pend.length ? `<div class="row between" style="margin-top:10px"><div><div>결제 대기</div><div class="muted">${pendLbl}${pend.some(r => r.b.pending.overdue) ? ' · 결제일 지남(결제 입력 필요)' : ''}</div></div><div class="num exp" style="font-weight:600">${won(pendSum)}</div></div>` : ''}
+    <div class="row between" style="margin-top:10px"><div><div>이번 달 쓰는 중</div><div class="muted">${curLbl || '아직 사용 없음'}</div></div><div class="num exp" style="font-weight:600">${won(curSum)}</div></div>
+    ${compact ? '' : `<details style="margin-top:10px"><summary class="muted" style="cursor:pointer">카드별 보기</summary>
+      <table class="preview" style="margin-top:6px"><tr><th>카드</th><th style="text-align:right">결제 대기</th><th style="text-align:right">쓰는 중</th><th>결제일</th></tr>${detail}</table></details>`}
+    ${missing.length ? `<div class="progress-note">결제일을 몰라서 빠진 카드: ${missing.map(a => esc(a.name)).join(', ')} · 카드 탭 → 설정에서 결제일을 넣어주세요</div>` : ''}
+  </div>`;
+}
+
 // ---------------- 카드 ----------------
 function cardInfo(a) {
   const cs = a.card || {};
@@ -582,8 +633,7 @@ function viewCards() {
     const goal = goals.find(g => g > i.perfCur) || goals[goals.length - 1] || 0;
     const pct = goal ? Math.min(100, i.perfCur / goal * 100) : 0;
     const reached = goals.filter(g => i.perfCur >= g).length;
-    const due = a.type === 'credit' ? -(S.bal.get(a.id) || 0) : 0;
-    const npd = C.nextPayDate(i.cs.payDay);
+    const bills = a.type === 'credit' ? C.cardBills(S.all, a) : null;
     return `<div class="card">
       <div class="row between"><div class="row"><b>${esc(a.name)}</b><span class="muted">${C.typeName(a.type)}</span></div><button class="link" data-act="cardset" data-id="${a.id}">설정</button></div>
       <div class="row between" style="margin-top:10px"><span class="muted">이번 실적 (${fmtP(i.cur)})</span><span class="num"><b>${won(i.perfCur)}</b>${goal ? ` / ${won(goal)}` : ''}</span></div>
@@ -591,7 +641,8 @@ function viewCards() {
         <div class="muted" style="margin-top:4px">${i.perfCur >= goal ? '실적 달성 ✓' : `${won(goal - i.perfCur)}원 더 쓰면 ${reached + 1}구간 달성`}</div>` : '<div class="muted" style="margin-top:4px">실적 기준을 설정하면 진행률이 보여요</div>'}
       <div class="row between" style="margin-top:8px"><span class="muted">지난 실적 (${fmtP(i.prev)})</span><span class="num">${won(i.perfPrev)}</span></div>
       ${(i.cs.benefits || []).length ? `<div class="row between" style="margin-top:8px"><span class="muted">예상 할인 · 이번 / 지난</span><span class="num"><b>${won(i.benCur.total)}</b> / ${won(i.benPrev.total)}</span></div>` : ''}
-      ${a.type === 'credit' ? `<div class="row between" style="margin-top:8px"><span class="muted">결제 예정${npd ? ` (${+npd.slice(5, 7)}/${+npd.slice(8)})` : ''}</span><span class="num exp">${won(due)}</span></div>` : ''}
+      ${bills && bills.pending ? `<div class="row between" style="margin-top:8px"><span class="muted">결제 대기 (${mdLabel(bills.pending.payDate)}) · ${periodLabel(bills.pending.period)}</span><span class="num exp">${won(bills.pending.amt)}</span></div>` : ''}
+      ${bills ? `<div class="row between" style="margin-top:8px"><span class="muted">다음 결제 (${mdLabel(bills.current.payDate)}) · ${periodLabel(bills.current.period)} 쓰는 중</span><span class="num exp">${won(bills.current.amt)}</span></div>` : (a.type === 'credit' ? '<div class="muted" style="margin-top:8px">결제일을 설정하면 결제 예정 금액이 보여요</div>' : '')}
       <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
         <button class="btn sm sub" data-act="carddetail" data-id="${a.id}">실적 내역</button>
         ${(i.cs.benefits || []).length ? `<button class="btn sm sub" data-act="carddiscount" data-id="${a.id}">카드할인 입력</button>` : ''}
@@ -599,7 +650,7 @@ function viewCards() {
       </div>
     </div>`;
   }).join('');
-  return `<div class="top"><h1>카드</h1></div><div class="wrap">${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
+  return `<div class="top"><h1>카드</h1></div><div class="wrap">${billsCard(false)}${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
 }
 
 function openCardDetail(id) {
@@ -619,6 +670,7 @@ function openCardSettings(id) {
   const cs = JSON.parse(JSON.stringify(a.card || {}));
   cs.benefits = cs.benefits || [];
   const banks = activeAssets().filter(x => ['bank', 'cash', 'pay'].includes(x.type));
+  const inferred = C.inferPayDay(S.all, id);
   const benHtml = (b, idx) => `<div class="card" style="background:var(--bg);border:1px solid var(--line)" data-ben="${idx}">
       <div class="row between"><b>혜택 ${idx + 1}</b><button class="link exp" data-act="bendel" data-i="${idx}">삭제</button></div>
       <div class="field"><label>이름</label><input data-k="name" value="${esc(b.name || '')}" placeholder="예: 커피 10% 할인"></div>
@@ -635,8 +687,9 @@ function openCardSettings(id) {
     <div class="card">
       <div class="grid2">
         <div class="field"><label>실적 기간 시작일</label><input id="cs_sd" inputmode="numeric" value="${esc(cs.perfStartDay || 1)}"><div class="muted">1이면 매월 1일~말일</div></div>
-        <div class="field"><label>결제일</label><input id="cs_pd" inputmode="numeric" value="${esc(cs.payDay || '')}" placeholder="예: 14"></div>
+        <div class="field"><label>결제일</label><input id="cs_pd" inputmode="numeric" value="${esc(cs.payDay || '')}" placeholder="${inferred ? `자동: ${inferred}일` : '예: 14'}"><div class="muted">${inferred ? `비우면 지난 결제 기록 기준 ${inferred}일` : '매달 결제되는 날'}</div></div>
       </div>
+      ${a.type === 'credit' ? `<div class="field"><label>이용 기간 시작일</label><input id="cs_bs" inputmode="numeric" value="${esc(cs.billStartDay || 1)}"><div class="muted">1이면 전월 1일~말일 사용분이 결제일에 나가요</div></div>` : ''}
       <div class="field"><label>결제 계좌</label><select id="cs_acc"><option value="">선택 안 함</option>${banks.map(b => `<option value="${b.id}" ${cs.payAccount === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
       <div class="field"><label>실적 구간 (원, 쉼표로 여러 개)</label><input id="cs_goals" value="${esc((cs.goals || []).join(', '))}" placeholder="예: 300000, 700000"></div>
     </div>
@@ -647,6 +700,7 @@ function openCardSettings(id) {
   const readForm = () => {
     cs.perfStartDay = Math.max(1, Math.min(28, parseInt(el.querySelector('#cs_sd').value, 10) || 1));
     cs.payDay = parseInt(el.querySelector('#cs_pd').value, 10) || null;
+    if (el.querySelector('#cs_bs')) cs.billStartDay = Math.max(1, Math.min(28, parseInt(el.querySelector('#cs_bs').value, 10) || 1));
     cs.payAccount = el.querySelector('#cs_acc').value || null;
     cs.goals = el.querySelector('#cs_goals').value.split(',').map(x => C.evalAmount(x)).filter(x => Number.isFinite(x) && x > 0);
     el.querySelectorAll('[data-ben]').forEach(box => {
@@ -684,8 +738,10 @@ function openCardDiscount(id) {
 }
 function openCardPay(id) {
   const a = S.amap.get(id);
-  const due = -(S.bal.get(id) || 0);
-  openEntry(null, { k: 't', a: (a.card && a.card.payAccount) || '', to: id, m: '카드정산 결제', amt: Math.max(0, due) });
+  const b = C.cardBills(S.all, a);
+  const amt = b && b.pending ? b.pending.amt : Math.max(0, -(S.bal.get(id) || 0));
+  const note = b && b.pending ? `${periodLabel(b.pending.period)} ${won(b.pending.amt)}원이에요. 실제 청구 금액과 다르면 고쳐서 저장하세요.` : '';
+  openEntry(null, { k: 't', a: (a.card && a.card.payAccount) || C.lastPayAccount(S.all, id) || '', to: id, m: '카드정산 결제', amt, note });
 }
 
 // ---------------- 더보기 / 예산 ----------------
@@ -1395,6 +1451,7 @@ document.addEventListener('click', async e => {
     case 'edit': { const r = S.all.find(x => x.id === t.dataset.id); if (r) openEntry(r); break; }
     case 'ym': S.ym = C.addMonths(S.ym, +t.dataset.v); S.selDay = null; render(); break;
     case 'listmode': S.listMode = t.dataset.v; render(); break;
+    case 'flow': S.flow = t.dataset.v; S._keepScroll = true; render(); break;
     case 'selday': S.selDay = S.selDay === t.dataset.v ? null : t.dataset.v; S._keepScroll = true; render(); break;
     case 'search': openSearch(); break;
     case 'filter': openFilter(); break;
