@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=7';
+import * as C from './core.js?v=8';
 
 const { won, esc, pad, rid } = C;
 
@@ -226,6 +226,7 @@ function ensureChrome() {
   }
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === S.tab));
   document.querySelector('.fab').classList.toggle('hidden', S.tab === 'list');
+  document.body.classList.add('hastabs');
   document.body.classList.toggle('withqbar', S.tab === 'list');
 }
 
@@ -1402,7 +1403,7 @@ function openEntry(tx, preset = {}) {
     ${panel ? `<div class="epanel">${panelHtml()}</div>` : ''}`;
   };
   const title = () => editing ? `${KTITLE[f.k]} 수정` : KTITLE[f.k];
-  const el = openSheet(title(), draw, null, { full: true, headExtra: `<button class="iconbtn" data-act="e_fav" title="자주 쓰는 내역">⭐</button>` });
+  const el = openSheet(title(), draw, null, { full: true, noTabs: true, headExtra: `<button class="iconbtn" data-act="e_fav" title="자주 쓰는 내역">⭐</button>` });
   const readText = () => {
     const m = el.querySelector('#e_memo'); if (m) f.m = m.value.trim();
     const x = el.querySelector('#e_x'); if (x) f.x = x.value.trim();
@@ -2095,6 +2096,7 @@ function exportCSV() {
 function openSheet(title, draw, mount, opts = {}) {
   const bg = document.createElement('div');
   bg.className = 'sheetbg';
+  if (opts.noTabs) bg.classList.add('notabs');
   bg.innerHTML = `<div class="sheet ${opts.full ? 'full' : ''}" role="dialog"><div class="sheethead">${opts.full ? '<button class="iconbtn" data-act="close">‹</button>' : ''}<h2>${esc(title)}</h2>${opts.headExtra || ''}${opts.full ? '' : '<button class="iconbtn" data-act="close">✕</button>'}</div><div class="sheetbody">${draw()}</div></div>`;
   bg._draw = draw;
   bg._mount = mount;
@@ -2102,6 +2104,7 @@ function openSheet(title, draw, mount, opts = {}) {
   bg.addEventListener('click', e => { if (e.target === bg) closeSheet(); });
   sheets.appendChild(bg);
   document.body.style.overflow = 'hidden';
+  syncTabs();
   history.pushState({ sheet: sheets.children.length }, '');
   mount && mount(bg);
   return bg;
@@ -2111,12 +2114,17 @@ function closeSheet(fromPop) {
   if (!last) return;
   last.remove();
   if (!sheets.children.length) document.body.style.overflow = '';
+  syncTabs();
   if (!fromPop) { S._skipPop = true; history.back(); }
 }
 window.addEventListener('popstate', () => {
   if (S._skipPop) { S._skipPop = false; return; }
   if (sheets.children.length) closeSheet(true);
 });
+// 입력 화면이 열려 있을 때만 하단 탭을 숨김 (편한가계부처럼)
+function syncTabs() {
+  document.body.classList.toggle('tabs-hidden', !!sheets.querySelector('.sheetbg.notabs'));
+}
 // 데이터가 바뀌면 다시 그려야 하는 시트 표시
 function live(el) { el._refresh = el._draw; return el; }
 
@@ -2131,7 +2139,7 @@ document.addEventListener('click', async e => {
     case 'login': doLogin(); break;
     case 'logout': if (confirm('로그아웃할까요?')) { await signOut(auth); } break;
     case 'close': closeSheet(); break;
-    case 'tab': S.tab = t.dataset.v; window.scrollTo(0, 0); render(); break;
+    case 'tab': while (sheets.children.length) closeSheet(); S.tab = t.dataset.v; window.scrollTo(0, 0); render(); break;
     case 'new': openEntry(null); break;
     case 'edit': { const r = S.all.find(x => x.id === t.dataset.id); if (r) openEntry(r); break; }
     case 'ym': S.ym = C.addMonths(S.ym, +t.dataset.v); S.selDay = null; render(); break;

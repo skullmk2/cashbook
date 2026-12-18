@@ -135,7 +135,7 @@ body.withqbar #app { padding-bottom: calc(var(--tabh) + 84px + env(safe-area-ins
 
 /* tabs */
 .tabs {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
   background: var(--card); border-top: 1px solid var(--line);
   display: flex; justify-content: center;
   padding-bottom: env(safe-area-inset-bottom);
@@ -250,8 +250,8 @@ mark { background: #ffe58a; color: inherit; border-radius: 3px; padding: 0 1px; 
 .iconbtn:disabled { opacity: .3; }
 
 /* 전체 화면 시트 */
-.sheet.full { max-height: 100vh; height: 100vh; border-radius: 0; max-width: 760px; }
-@media (min-width: 800px) { .sheet.full { height: 92vh; border-radius: 18px; } }
+.sheet.full { border-radius: 0; max-width: 760px; }
+@media (min-width: 800px) { .sheet.full { border-radius: 18px; } }
 .sheet.full .sheethead { padding-top: calc(10px + env(safe-area-inset-top)); }
 .sheet.full .sheethead h2 { text-align: center; }
 .sheet.full .sheethead .iconbtn:first-child { font-size: 30px; }
@@ -288,3 +288,13 @@ mark { background: #ffe58a; color: inherit; border-radius: 3px; padding: 0 1px; 
 .kgrid { display: grid; grid-template-columns: repeat(3, 1fr); max-height: 290px; overflow-y: auto; }
 .kgrid button { height: 54px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 15px; background: var(--card); padding: 0 4px; }
 .kgrid button.on { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+
+/* 하단 탭을 늘 보이게: 시트는 탭 위까지만 */
+body.hastabs .sheetbg { bottom: calc(var(--tabh) + env(safe-area-inset-bottom)); }
+body.hastabs .sheetbg.notabs, body.tabs-hidden .sheetbg { bottom: 0; }
+body.tabs-hidden .tabs { display: none; }
+.sheet { max-height: 94%; }
+.sheet.full { height: 100%; max-height: 100%; }
+body.hastabs .sheetbg:not(.notabs) .sheetbody { padding-bottom: 16px; }
+body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
+@media (min-width: 800px) { .sheet.full { height: 94%; } }
