@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=13';
-import { CARD_PRESETS, presetFor, upgradePresets } from './presets.js?v=13';
+import * as C from './core.js?v=14';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=14';
 
 const { won, esc, pad, rid } = C;
 
@@ -1017,17 +1017,7 @@ function hasKind(cs, kind) {
   return (cs.benefits || []).some(b => C.benefitOn(b, cs) && (b.kind || 'discount') === kind && b.type !== 'monthly');
 }
 function applyPreset(cs, p) {
-  const out = JSON.parse(JSON.stringify(cs || {}));
-  out.preset = p.id;
-  out.presetRev = p.rev || 1;
-  out.goals = [...p.goals];
-  out.benefits = JSON.parse(JSON.stringify(p.benefits));
-  out.groups = p.groups ? JSON.parse(JSON.stringify(p.groups)) : null;
-  const prevChoices = out.choices || {};
-  out.choices = p.choices ? { ...p.choices, ...Object.fromEntries(Object.entries(prevChoices).filter(([k]) => (p.groups || []).some(g => g.id === k))) } : null;
-  out.exCats = p.exCats ? [...p.exCats] : null;
-  out.totalCap = p.totalCap || null;
-  return out;
+  return { ...JSON.parse(JSON.stringify(cs || {})), ...presetFields(p, (cs || {}).choices) };
 }
 async function presetAll() {
   const cards = activeAssets().filter(a => (a.type === 'credit' || a.type === 'check') && !((a.card || {}).benefits || []).length && presetFor(a));
@@ -1084,7 +1074,7 @@ function openCardDetail(id) {
       const lim = r.b.type === 'monthly' ? '' : r.maxCount ? ` · 월 ${r.maxCount}회` : r.cap ? '' : ' · 한도 없음';
       const tag = r.active ? '' : ' <span class="tag" style="background:var(--line);color:var(--sub)">전월실적 미달</span>';
       const sub = r.b.type === 'monthly' ? (r.active ? '이번 달 받음' : '') : `${r.count}건 해당${r.base ? ` · ${won(r.base)}원` : ''}${lim}`;
-      return `<div class="catrow"><div class="row between"><span>${esc(r.b.name || '혜택')}${tag}</span><span class="num">${won(r.amt)}${r.cap > 0 ? ` <span class="muted">/ ${won(r.cap)}</span>` : ''}</span></div><div class="muted">${sub}</div></div>`;
+      return `<div class="catrow"><div class="row between"><span>${esc(r.b.name || '혜택')}${tag}</span><span class="num">${won(r.amt)}${r.cap > 0 ? ` <span class="muted">/ ${won(r.cap)}</span>` : ''}</span></div><div class="muted">${sub}</div>${r.b.desc ? `<div class="muted" style="font-size:12px;margin-top:2px">대상: ${esc(r.b.desc)}</div>` : ''}</div>`;
     };
     const groups = ['discount', 'point', 'perk'].map(k => {
       const rows = i.benCur.rows.filter(r => r.kind === k);
@@ -1093,7 +1083,7 @@ function openCardDetail(id) {
       return `<div class="row between" style="margin-top:6px"><b>${KIND_NAME[k]}</b><span class="num"><b>${won(sum)}</b></span></div>${rows.map(benRow).join('')}`;
     }).join('');
     const chosen = (i.cs.groups || []).map(g => { const o = g.options.find(o => String(o.v) === String((i.cs.choices || {})[g.id])); return `${esc(g.label)}: ${o ? esc(o.label) : '선택 안 함'}`; }).join('<br>');
-    return `${groups ? `<div class="card"><h3>이번 기간 혜택 (${fmtP(i.cur)})</h3><div class="muted">지난 실적 ${won(i.perfPrev)}원 기준${i.benCur.capped ? ` · 월 합계 한도 ${won(i.cs.totalCap)}원 적용` : ''}</div>${chosen ? `<div class="muted" style="margin-top:4px">${chosen}</div>` : ''}${groups}</div>` : ''}
+    return `${groups ? `<div class="card"><h3>이번 기간 혜택 (${fmtP(i.cur)})</h3><div class="muted">지난 실적 ${won(i.perfPrev)}원 기준${i.benCur.capped ? ` · 월 합계 한도 ${won(i.cs.totalCap)}원 적용` : ''}</div>${(CARD_PRESETS.find(p => p.id === i.cs.preset) || {}).exNote ? `<div class="muted" style="margin-top:4px">${esc(CARD_PRESETS.find(p => p.id === i.cs.preset).exNote)}</div>` : ''}${chosen ? `<div class="muted" style="margin-top:4px">${chosen}</div>` : ''}${groups}</div>` : ''}
       <div class="muted" style="margin:4px 4px 8px">실적 반영 ${perf.items.length}건 · ${won(perf.total)}원 (실적제외 태그는 빠짐)</div>
       ${dayBlocks([...perf.items].sort((x, y) => (x.t < y.t ? 1 : -1)), S.cfg.statsExclude)}`;
   });
@@ -1117,6 +1107,7 @@ function openCardSettings(id) {
     return `<div class="card" style="background:var(--bg);border:1px solid var(--line)${off ? ';opacity:.55' : ''}" data-ben="${idx}">
       <div class="row between"><b>${esc(b.name || `혜택 ${idx + 1}`)}</b><button class="link exp" data-act="bendel" data-i="${idx}">삭제</button></div>
       ${b.group ? `<div class="muted">${esc(grpLabel(b))}${off ? ' · 지금은 꺼짐' : ''}</div>` : ''}
+      ${b.desc ? `<div class="muted" style="font-size:12px">대상: ${esc(b.desc)}</div>` : ''}
       <div class="field"><label>이름</label><input data-k="name" value="${esc(b.name || '')}" placeholder="예: 커피 10% 할인"></div>
       <div class="grid2">
         <div class="field"><label>종류</label><select data-k="kind"><option value="discount" ${(b.kind || 'discount') === 'discount' ? 'selected' : ''}>할인</option><option value="point" ${b.kind === 'point' ? 'selected' : ''}>적립</option><option value="perk" ${b.kind === 'perk' ? 'selected' : ''}>기타 혜택</option></select></div>
@@ -1154,6 +1145,7 @@ function openCardSettings(id) {
     <div class="card"><div class="row between"><h3 style="margin:0">혜택</h3><button class="btn sm sub" data-act="presetpick">혜택 불러오기</button></div>
       ${cs.preset ? `<div class="muted" style="margin-top:6px">${esc((CARD_PRESETS.find(p => p.id === cs.preset) || {}).name || '')} 기준${(CARD_PRESETS.find(p => p.id === cs.preset) || {}).note ? ` · ${esc(CARD_PRESETS.find(p => p.id === cs.preset).note)}` : ''}</div>` : (sugg && !cs.benefits.length ? `<div class="muted" style="margin-top:6px">추천: ${esc(sugg.name)}</div>` : '')}
       <div class="field" style="margin-top:8px"><label>혜택 계산에서 빼는 분류</label><div class="chips">${S.cfg.categories.expense.map(c => `<button class="chip ${(cs.exCats || []).includes(c) ? 'on' : ''}" data-act="cardexcat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>
+      <div class="field"><label>혜택 계산에서 빼는 내용 키워드 (쉼표)</label><input id="cs_exk" value="${esc(cs.exKeywords || '')}" placeholder="예: 티머니, 상품권"></div>
       <div class="field"><label>모든 혜택 합계 월 한도 (원)</label><input id="cs_tc" inputmode="decimal" value="${esc(cs.totalCap ?? '')}" placeholder="없으면 비움"></div>
     </div>
     ${groupsHtml()}
@@ -1167,6 +1159,7 @@ function openCardSettings(id) {
     if (el.querySelector('#cs_bs')) cs.billStartDay = Math.max(1, Math.min(28, parseInt(el.querySelector('#cs_bs').value, 10) || 1));
     cs.payAccount = el.querySelector('#cs_acc').value || null;
     cs.goals = el.querySelector('#cs_goals').value.split(',').map(x => C.evalAmount(x)).filter(x => Number.isFinite(x) && x > 0);
+    const exk = el.querySelector('#cs_exk'); if (exk) cs.exKeywords = exk.value.trim() || null;
     const tc = el.querySelector('#cs_tc'); if (tc) cs.totalCap = tc.value.trim() === '' ? null : C.evalAmount(tc.value);
     el.querySelectorAll('[data-grp]').forEach(sel => { cs.choices = cs.choices || {}; cs.choices[sel.dataset.grp] = sel.value || null; });
     el.querySelectorAll('[data-ben]').forEach(box => {

@@ -167,7 +167,9 @@ export function benefitLimits(b, prevPerf) {
 export function calcBenefits(list, card, period, prevPerf) {
   const cs = card.card || {};
   const exCats = cs.exCats || [];
-  const txs = list.filter(r => r.k === 'e' && r.a === card.id && r.amt > 0 && r.t.slice(0, 10) >= period[0] && r.t.slice(0, 10) <= period[1] && !exCats.includes(r.c))
+  const exKw = splitKw(cs.exKeywords);
+  const txs = list.filter(r => r.k === 'e' && r.a === card.id && r.amt > 0 && r.t.slice(0, 10) >= period[0] && r.t.slice(0, 10) <= period[1] && !exCats.includes(r.c)
+    && !(exKw.length && exKw.some(k => ((r.m || '') + ' ' + (r.x || '')).toLowerCase().includes(k))))
     .sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : 0));
   const claimed = new Set();
   const rows = [];

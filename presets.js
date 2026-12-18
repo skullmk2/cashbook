@@ -27,11 +27,14 @@ const MOBILE_BILL = '핸드폰 요금, 휴대폰 요금, 이동통신';
 export const CARD_PRESETS = [
   {
     id: 'samsung2v3',
-    rev: 2, // 2: 피자 건당 2만원 이상
+    rev: 3, // 2: 피자 건당 2만원 이상, 3: 삼성카드 앱 '카드 서비스 상세' 기준 대상점으로 맞춤
     name: '삼성카드 2 V3',
     match: ['삼성카드 2', '삼성카드2', '삼성'],
-    note: '전월 30만원 이상. 한도는 전월실적 30만/60만/90만원 구간별 2천/4천/6천원. 결제일 할인.',
+    note: '전월 30만원 이상. 한도는 전월실적 30만/60만/90만원 구간별 2천/4천/6천원. 결제일 할인. 할인끼리 중복 안 됨.',
     goals: [300000, 600000, 900000],
+    exCats: ['상품권'],
+    exKeywords: '티머니, 기후동행, 선불카드, 상품권',
+    exNote: '무이자할부, 다이어트할부, 모바일 티머니, 선불카드 충전, 상품권 구매는 할인 제외',
     groups: [
       { id: 'opt', label: '라이프스타일 옵션서비스', options: [
         { v: '1', label: '옵션 1 · 편의점·배달앱 / 온라인쇼핑몰·슈퍼마켓' },
@@ -46,18 +49,34 @@ export const CARD_PRESETS = [
     ],
     choices: { opt: '1', pick: 'pizza' },
     benefits: [
-      { name: '대중교통·택시 10%', type: 'rate', value: 10, capTiers: SS_TIER, minPerf: 300000, keywords: '택시, 버스, 지하철, 후불교통' },
-      { name: '이동통신 10%', type: 'rate', value: 10, capTiers: SS_TIER, minPerf: 300000, keywords: MOBILE_BILL },
-      { name: '커피전문점 10%', type: 'rate', value: 10, cap: 5000, minPerf: 300000, keywords: COFFEE },
-      { name: '편의점·배달앱 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, keywords: `${CVS}, ${DELIVERY}`, group: 'opt', choice: '1' },
-      { name: '온라인쇼핑몰·슈퍼마켓 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, keywords: `${ONLINE}, 슈퍼, 이마트에브리데이, GS더프레시, 롯데슈퍼`, exKeywords: '쿠팡이츠, 쓱7클럽', group: 'opt', choice: '1' },
-      { name: '온라인쇼핑몰·트렌디패션 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, keywords: `${ONLINE}, 유니클로, 자라, ZARA, H&M, 무신사, 탑텐, 스파오`, exKeywords: '쿠팡이츠', group: 'opt', choice: '2' },
-      { name: '헬스&뷰티·제과점 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, keywords: '올리브영, 롭스, 랄라블라, 파리바게뜨, 뚜레쥬르', group: 'opt', choice: '2' },
-      { name: '주유 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '주유, SK에너지, GS칼텍스, S-OIL, 현대오일뱅크', group: 'pick', choice: 'oil' },
-      { name: '피자전문점 2,000원', type: 'fixed', value: 2000, minAmt: 20000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '피자', group: 'pick', choice: 'pizza' },
-      { name: '생활잡화 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '다이소, 생활잡화', group: 'pick', choice: 'living' },
-      { name: '카셰어링 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '쏘카, 그린카, 카셰어링', group: 'pick', choice: 'carshare' },
-      { name: '영화 5,000원', type: 'fixed', value: 5000, maxCount: 1, minPerf: 300000, keywords: MOVIE, exKeywords: '포토플레이, 매점, 팝콘' },
+      { name: '대중교통·택시 10%', type: 'rate', value: 10, capTiers: SS_TIER, minPerf: 300000,
+        keywords: '택시, 버스, 지하철, 후불교통', desc: '버스, 지하철, 택시' },
+      { name: '이동통신 10%', type: 'rate', value: 10, capTiers: SS_TIER, minPerf: 300000,
+        keywords: MOBILE_BILL, desc: 'SKT, KT, LG U+ 이동통신요금 자동납부' },
+      { name: '커피전문점 10%', type: 'rate', value: 10, cap: 5000, minPerf: 300000,
+        keywords: COFFEE, desc: '스타벅스, 투썸플레이스, 카페베네, 탐앤탐스, 커피빈, 엔제리너스, 할리스커피, 파스쿠찌, 아티제, 폴 바셋 (오프라인, 스타벅스 사이렌 오더 포함)' },
+      { name: '편의점·배달앱 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, group: 'opt', choice: '1',
+        keywords: 'CU, GS25, 세븐일레븐, 미니스톱, 배달의민족, 배민, 요기요, 쿠팡이츠',
+        desc: '편의점: CU, GS25, 세븐일레븐, 미니스톱 (오프라인) · 배달앱: 배달의민족, 요기요, 쿠팡이츠 (앱·홈페이지 결제)' },
+      { name: '온라인쇼핑몰·슈퍼마켓 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, group: 'opt', choice: '1',
+        keywords: '삼성카드 쇼핑, G마켓, 지마켓, 옥션, 11번가, 인터파크, 쿠팡, 티몬, 위메프, 이마트 에브리데이, 이마트에브리데이, 롯데슈퍼, GS수퍼, GS더프레시, 홈플러스 익스프레스, 홈플러스익스프레스',
+        exKeywords: '쿠팡이츠',
+        desc: '온라인: 삼성카드 쇼핑, G마켓, 옥션, 11번가, 인터파크, 쿠팡, 티몬, 위메프 · 슈퍼: 이마트 에브리데이, 롯데슈퍼, GS수퍼마켓, 홈플러스 익스프레스 (오프라인)' },
+      { name: '온라인쇼핑몰·트렌디패션 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, group: 'opt', choice: '2',
+        keywords: '삼성카드 쇼핑, G마켓, 지마켓, 옥션, 11번가, 인터파크, 쿠팡, 티몬, 위메프, 유니클로, 자라, ZARA, H&M, 무신사, 탑텐, 스파오', exKeywords: '쿠팡이츠',
+        desc: '트렌디패션 대상점은 옵션 2 화면에서 확인 필요' },
+      { name: '헬스&뷰티·제과점 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, group: 'opt', choice: '2',
+        keywords: '올리브영, 롭스, 랄라블라, 파리바게뜨, 뚜레쥬르', desc: '대상점은 옵션 2 화면에서 확인 필요' },
+      { name: '주유 2,000원', type: 'fixed', value: 2000, minAmt: 50000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'oil',
+        keywords: '주유, SK에너지, GS칼텍스, S-OIL, 현대오일뱅크', exKeywords: 'LPG', desc: '모든 주유소 (LPG충전소 제외), 건당 5만원 이상' },
+      { name: '피자전문점 2,000원', type: 'fixed', value: 2000, minAmt: 20000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'pizza',
+        keywords: '도미노, 미스터피자, 파파존스', desc: '도미노피자, 미스터피자, 파파존스 (오프라인·공식 홈페이지/앱), 건당 2만원 이상' },
+      { name: '생활잡화 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'living',
+        keywords: '다이소', desc: '다이소 (오프라인, 임대매장 제외)' },
+      { name: '카셰어링 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'carshare',
+        keywords: '쏘카', desc: '쏘카' },
+      { name: '영화 5,000원', type: 'fixed', value: 5000, maxCount: 1, minAmt: 12000, minPerf: 300000,
+        keywords: MOVIE, exKeywords: '포토플레이, 매점, 팝콘', desc: 'CGV, 롯데시네마, 메가박스 티켓 12,000원 이상, 월 1회' },
       { name: '해외 1.5%', type: 'rate', value: 1.5, keywords: '해외결제, 해외' },
     ],
   },
@@ -127,12 +146,19 @@ export function upgradePresets(cfg) {
     if (!cs || !cs.preset) continue;
     const p = CARD_PRESETS.find(x => x.id === cs.preset);
     if (!p || (cs.presetRev || 1) >= (p.rev || 1)) continue;
-    for (const pb of p.benefits) {
-      const b = (cs.benefits || []).find(x => x.name === pb.name);
-      if (b && pb.minAmt && !b.minAmt) b.minAmt = pb.minAmt;
-    }
-    cs.presetRev = p.rev;
+    Object.assign(cs, presetFields(p, cs.choices));
     changed = true;
   }
   return changed;
+}
+// 카드 설정에 넣을 값 (고른 옵션은 유지)
+export function presetFields(p, prevChoices) {
+  const clone = v => (v == null ? null : JSON.parse(JSON.stringify(v)));
+  const keep = Object.fromEntries(Object.entries(prevChoices || {}).filter(([k, v]) => v && (p.groups || []).some(g => g.id === k)));
+  return {
+    preset: p.id, presetRev: p.rev || 1,
+    goals: [...p.goals], benefits: clone(p.benefits), groups: clone(p.groups),
+    choices: p.choices ? { ...p.choices, ...keep } : null,
+    exCats: clone(p.exCats), exKeywords: p.exKeywords || null, totalCap: p.totalCap || null,
+  };
 }
