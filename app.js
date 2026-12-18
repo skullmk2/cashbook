@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=8';
+import * as C from './core.js?v=9';
 
 const { won, esc, pad, rid } = C;
 
@@ -2097,7 +2097,7 @@ function openSheet(title, draw, mount, opts = {}) {
   const bg = document.createElement('div');
   bg.className = 'sheetbg';
   if (opts.noTabs) bg.classList.add('notabs');
-  bg.innerHTML = `<div class="sheet ${opts.full ? 'full' : ''}" role="dialog"><div class="sheethead">${opts.full ? '<button class="iconbtn" data-act="close">‹</button>' : ''}<h2>${esc(title)}</h2>${opts.headExtra || ''}${opts.full ? '' : '<button class="iconbtn" data-act="close">✕</button>'}</div><div class="sheetbody">${draw()}</div></div>`;
+  bg.innerHTML = `<div class="sheet ${opts.full ? 'full' : ''}" role="dialog"><div class="sheethead">${opts.full ? '<button class="iconbtn" data-act="close">‹</button>' : ''}<h2>${esc(title)}</h2>${opts.full ? (opts.headExtra || '<span class="iconbtn" aria-hidden="true"></span>') : (opts.headExtra || '')}${opts.full ? '' : '<button class="iconbtn" data-act="close">✕</button>'}</div><div class="sheetbody">${draw()}</div></div>`;
   bg._draw = draw;
   bg._mount = mount;
   bg._refresh = null;

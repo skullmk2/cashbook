@@ -298,3 +298,7 @@ body.tabs-hidden .tabs { display: none; }
 body.hastabs .sheetbg:not(.notabs) .sheetbody { padding-bottom: 16px; }
 body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 @media (min-width: 800px) { .sheet.full { height: 94%; } }
+
+/* 전체 화면 제목 가운데 정렬: 왼쪽(뒤로)·오른쪽 칸 너비를 같게 */
+.sheet.full .sheethead { display: grid; grid-template-columns: 44px 1fr 44px; padding-left: 8px; padding-right: 8px; }
+.sheet.full .sheethead h2 { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
