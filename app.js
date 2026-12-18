@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=12';
-import { CARD_PRESETS, presetFor } from './presets.js?v=12';
+import * as C from './core.js?v=13';
+import { CARD_PRESETS, presetFor, upgradePresets } from './presets.js?v=13';
 
 const { won, esc, pad, rid } = C;
 
@@ -193,6 +193,7 @@ onAuthStateChanged(auth, user => {
   S.unsub.push(onSnapshot(cfgRef(), snap => {
     if (snap.exists()) {
       S.cfg = Object.assign(defaultCfg(), snap.data());
+      if (!snap.metadata.fromCache && upgradePresets(S.cfg)) saveCfg().catch(console.error);
     } else if (snap.metadata.fromCache) {
       return; // 서버 응답을 기다림 (새 기기에서 기존 설정을 덮어쓰지 않도록)
     } else if (!S.cfgLoaded) {
@@ -1018,6 +1019,7 @@ function hasKind(cs, kind) {
 function applyPreset(cs, p) {
   const out = JSON.parse(JSON.stringify(cs || {}));
   out.preset = p.id;
+  out.presetRev = p.rev || 1;
   out.goals = [...p.goals];
   out.benefits = JSON.parse(JSON.stringify(p.benefits));
   out.groups = p.groups ? JSON.parse(JSON.stringify(p.groups)) : null;

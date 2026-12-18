@@ -27,6 +27,7 @@ const MOBILE_BILL = '핸드폰 요금, 휴대폰 요금, 이동통신';
 export const CARD_PRESETS = [
   {
     id: 'samsung2v3',
+    rev: 2, // 2: 피자 건당 2만원 이상
     name: '삼성카드 2 V3',
     match: ['삼성카드 2', '삼성카드2', '삼성'],
     note: '전월 30만원 이상. 한도는 전월실적 30만/60만/90만원 구간별 2천/4천/6천원. 결제일 할인.',
@@ -53,7 +54,7 @@ export const CARD_PRESETS = [
       { name: '온라인쇼핑몰·트렌디패션 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, keywords: `${ONLINE}, 유니클로, 자라, ZARA, H&M, 무신사, 탑텐, 스파오`, exKeywords: '쿠팡이츠', group: 'opt', choice: '2' },
       { name: '헬스&뷰티·제과점 5%', type: 'rate', value: 5, capTiers: SS_TIER, minPerf: 300000, keywords: '올리브영, 롭스, 랄라블라, 파리바게뜨, 뚜레쥬르', group: 'opt', choice: '2' },
       { name: '주유 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '주유, SK에너지, GS칼텍스, S-OIL, 현대오일뱅크', group: 'pick', choice: 'oil' },
-      { name: '피자전문점 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '피자', group: 'pick', choice: 'pizza' },
+      { name: '피자전문점 2,000원', type: 'fixed', value: 2000, minAmt: 20000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '피자', group: 'pick', choice: 'pizza' },
       { name: '생활잡화 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '다이소, 생활잡화', group: 'pick', choice: 'living' },
       { name: '카셰어링 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, keywords: '쏘카, 그린카, 카셰어링', group: 'pick', choice: 'carshare' },
       { name: '영화 5,000원', type: 'fixed', value: 5000, maxCount: 1, minPerf: 300000, keywords: MOVIE, exKeywords: '포토플레이, 매점, 팝콘' },
@@ -116,4 +117,22 @@ export function presetFor(asset) {
   if (/엄마|가족/.test(n)) return null; // 가족 카드는 자동으로 채우지 않음 (설정에서 직접 불러오기는 가능)
   for (const p of CARD_PRESETS) if (p.match.some(k => n.includes(k))) return p;
   return null;
+}
+
+// 이미 채운 카드에 나중에 고친 조건(건당 최소 금액 등)을 덮어씀. 바뀐 게 있으면 true
+export function upgradePresets(cfg) {
+  let changed = false;
+  for (const a of cfg.assets || []) {
+    const cs = a.card;
+    if (!cs || !cs.preset) continue;
+    const p = CARD_PRESETS.find(x => x.id === cs.preset);
+    if (!p || (cs.presetRev || 1) >= (p.rev || 1)) continue;
+    for (const pb of p.benefits) {
+      const b = (cs.benefits || []).find(x => x.name === pb.name);
+      if (b && pb.minAmt && !b.minAmt) b.minAmt = pb.minAmt;
+    }
+    cs.presetRev = p.rev;
+    changed = true;
+  }
+  return changed;
 }
