@@ -248,3 +248,43 @@ mark { background: #ffe58a; color: inherit; border-radius: 3px; padding: 0 1px; 
 .pcell.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .pcell.on2 { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .iconbtn:disabled { opacity: .3; }
+
+/* 전체 화면 시트 */
+.sheet.full { max-height: 100vh; height: 100vh; border-radius: 0; max-width: 760px; }
+@media (min-width: 800px) { .sheet.full { height: 92vh; border-radius: 18px; } }
+.sheet.full .sheethead { padding-top: calc(10px + env(safe-area-inset-top)); }
+.sheet.full .sheethead h2 { text-align: center; }
+.sheet.full .sheethead .iconbtn:first-child { font-size: 30px; }
+.summary.s4 { grid-template-columns: repeat(4, 1fr); }
+.summary.s4 .v { font-size: 15px; }
+.alabel { width: 70px; flex: none; font-size: 13px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.adfab { position: sticky; bottom: calc(12px + env(safe-area-inset-bottom)); display: flex; justify-content: flex-end; gap: 10px; pointer-events: none; }
+.fab2 { pointer-events: auto; height: 56px; min-width: 56px; padding: 0 16px; border-radius: 28px; background: var(--card); border: 1px solid var(--line); font-size: 17px; font-weight: 700; box-shadow: 0 3px 10px rgba(0,0,0,.15); }
+.fab2.plus { background: var(--accent); color: #fff; border: 0; font-size: 30px; }
+/* 입력 화면 */
+.ktabs { display: flex; gap: 8px; margin-bottom: 8px; }
+.ktabs button { flex: 1; padding: 11px 0; border-radius: 10px; border: 1.5px solid var(--line); background: var(--card); color: var(--sub); font-size: 16px; }
+.ktabs button.on { font-weight: 700; color: var(--text); border-color: var(--text); }
+.ktabs button.on.ki { color: var(--inc); border-color: var(--inc); }
+.ktabs button.on.ke { color: var(--exp); border-color: var(--exp); }
+.eform { background: var(--card); border-radius: var(--radius); padding: 2px 14px; }
+.erow { display: flex; align-items: center; gap: 10px; min-height: 54px; border-bottom: 1.5px solid var(--line); cursor: pointer; }
+.erow:last-child { border-bottom: 0; }
+.erow.on { border-bottom-color: var(--ac, var(--accent)); }
+.elabel { width: 52px; flex: none; color: var(--sub); }
+.eval { flex: 1; font-size: 17px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.eval .ph { color: var(--sub); opacity: .6; }
+.einput { flex: 1; border: 0; padding: 12px 0; background: transparent; font-size: 17px; }
+.repbtn { font-size: 15px; color: var(--sub); line-height: 1.1; text-align: center; padding: 4px 6px; border-radius: 8px; }
+.repbtn small { font-size: 10px; }
+.repbtn.on { color: var(--accent); background: var(--accent-soft); }
+.epanel { position: sticky; bottom: 0; margin: 0 -12px calc(-16px - env(safe-area-inset-bottom)); background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); box-shadow: 0 -4px 14px rgba(0,0,0,.08); }
+.phead { display: flex; justify-content: space-between; align-items: center; padding: 6px 8px 6px 16px; background: var(--line); color: var(--sub); font-weight: 600; }
+.keypad { display: grid; grid-template-columns: repeat(4, 1fr); }
+.keypad button { height: 56px; font-size: 22px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--card); }
+.keypad button.op { background: var(--bg); }
+.keypad button.ok { background: var(--accent); color: #fff; font-size: 18px; font-weight: 700; }
+.keypad button:active, .kgrid button:active { filter: brightness(.92); }
+.kgrid { display: grid; grid-template-columns: repeat(3, 1fr); max-height: 290px; overflow-y: auto; }
+.kgrid button { height: 54px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 15px; background: var(--card); padding: 0 4px; }
+.kgrid button.on { background: var(--accent-soft); color: var(--accent); font-weight: 700; }

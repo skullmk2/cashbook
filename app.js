@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=6';
+import * as C from './core.js?v=7';
 
 const { won, esc, pad, rid } = C;
 
@@ -792,23 +792,143 @@ function viewAssets() {
 function openAsset(id) {
   const a = S.amap.get(id);
   if (!a) return;
-  openSheet(a.name, () => {
-    const b = displayBal(a);
-    const list = S.all.filter(r => r.a === id || r.to === id);
-    const shown = list.slice(0, 300);
-    let top;
-    if (a.type === 'credit') top = `<div class="muted">결제 예정(미결제) 금액</div><div style="font-size:24px;font-weight:700" class="num">${won(-b)}원</div>`;
-    else if (a.type === 'check' && a.linked) top = `<div class="muted">이번 달 사용 금액 · ${esc(assetName(a.linked))}에서 출금</div><div style="font-size:24px;font-weight:700" class="num">${won(checkUsage(a))}원</div>`;
-    else top = `<div class="muted">잔액</div><div style="font-size:24px;font-weight:700" class="num">${won(b)}원</div>`;
-    return `<div class="card">${top}
-      <div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">
-        ${a.type === 'check' && a.linked ? '' : `<button class="btn sm" data-act="adjust" data-id="${id}">현재 잔액 맞추기</button>`}
-        <button class="btn sm sub" data-act="assetedit" data-id="${id}">자산 설정</button>
-        <button class="btn sm sub" data-act="filterasset" data-id="${id}">내역에서 보기</button>
-      </div></div>
-      <div class="muted" style="margin:4px 4px 8px">전체 ${list.length}건${list.length > 300 ? ' · 최근 300건만 표시' : ''}</div>
-      ${shown.map(r => `<div class="day" style="margin-bottom:4px">${txRow(r, { showDate: true })}</div>`).join('') || '<div class="empty">기록이 없어요</div>'}`;
-  });
+  const st = { ym: (S.cfg.assetMode || 'month') === 'month' && S.assetYm ? S.assetYm : C.todayStr().slice(0, 7), tab: 'day' };
+  // 이 자산에 영향을 주는 기록과 변화량
+  const linkedChecks = new Set(S.cfg.assets.filter(x => x.type === 'check' && x.linked === id).map(x => x.id));
+  const isLinkedCheck = a.type === 'check' && a.linked;
+  const delta = r => {
+    if (r.k === 'adj') return r.a === id ? r.amt : 0;
+    if (r.k === 't') return (r.to === id ? r.amt : 0) - (r.a === id ? r.amt : 0);
+    const mine = r.a === id || linkedChecks.has(r.a);
+    if (!mine) return 0;
+    return r.k === 'i' ? r.amt : -r.amt;
+  };
+  const touches = r => r.a === id || r.to === id || linkedChecks.has(r.a);
+  const dayBefore = d => { const x = C.parseDate(d); x.setDate(x.getDate() - 1); return C.ymd(x); };
+  // 기간 시작 직전 잔액
+  const startBal = from => {
+    if (a.type === 'credit') {
+      const b = C.cardBills(S.all, a, dayBefore(from));
+      if (b) return -((b.pending ? b.pending.amt : 0) + b.current.amt);
+      return 0;
+    }
+    if (isLinkedCheck) return 0;
+    if ((S.cfg.assetMode || 'month') === 'month' && st.tab === 'day') return 0;
+    if ((S.cfg.assetMode || 'month') === 'month') return 0;
+    let s = 0;
+    for (const r of S.all) if (r.t.slice(0, 10) < from && touches(r)) s += delta(r);
+    return s;
+  };
+  const flows = list => {
+    let inn = 0, out = 0;
+    for (const r of list) { const d = delta(r); if (d > 0) inn += d; else out -= d; }
+    return { inn, out, net: inn - out };
+  };
+  const perfRow = () => {
+    if (a.type !== 'credit' && a.type !== 'check') return '';
+    const cs = a.card || {};
+    const goals = (cs.goals || []).map(Number).filter(Boolean).sort((x, y) => x - y);
+    const today = C.todayStr();
+    const ref = st.ym === today.slice(0, 7) ? today : monthRange(st.ym)[1];
+    const per = C.periodOf(ref, cs.perfStartDay || 1);
+    const perf = C.cardPerformance(S.all, id, per).total;
+    const goal = goals.find(g => g > perf) || goals[goals.length - 1] || 0;
+    const fmt = d => `${d.slice(2, 4)}.${+d.slice(5, 7)}.${+d.slice(8)}`;
+    return `<div class="card" style="padding:10px 16px">
+      <div class="row between"><span class="muted">실적 (${fmt(per[0])} ~ ${fmt(per[1])})</span><span class="muted">실적사용금액</span><span class="muted">남은금액</span></div>
+      <div class="row between" style="margin-top:2px"><span class="num" style="font-weight:700">${goal ? `${won(goal)}원 ${perf >= goal ? '<span style="color:var(--ok)">✔</span>' : ''}` : '<button class="link" data-act="cardset" data-id="' + id + '">실적 기준 설정</button>'}</span>
+        <span class="num">${won(perf)}원</span><span class="num muted">${goal ? won(goal - perf) + '원' : '-'}</span></div></div>`;
+  };
+  const rowHtml = (r, bal) => {
+    const d = delta(r);
+    const label = r.k === 't' ? '이체' : r.k === 'adj' ? '잔액조정' : (r.c || '');
+    const sub = r.k === 't' ? `${esc(assetName(r.a))} → ${esc(assetName(r.to))}` : esc(assetName(r.a));
+    const cls = d > 0 ? 'inc' : d < 0 ? 'exp' : 'muted';
+    return `<div class="item" data-act="edit" data-id="${r.id}">
+      <div class="alabel">${esc(label)}</div>
+      <div class="grow"><div class="t1">${esc(r.m || label)}${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div><div class="t2">${sub}</div></div>
+      <div style="text-align:right"><div class="num ${cls}" style="font-weight:600">${won(Math.abs(r.amt))}원</div>${bal == null ? '' : `<div class="muted num" style="font-size:12px">${won(bal)}</div>`}</div></div>`;
+  };
+  const draw = () => {
+    const showBal = !isLinkedCheck;
+    let head = '', body = '';
+    if (st.tab === 'day') {
+      const [from, to] = monthRange(st.ym);
+      const list = S.all.filter(r => touches(r) && inRange(r, from, to));
+      const asc = [...list].reverse();
+      let bal = startBal(from);
+      const balOf = new Map();
+      for (const r of asc) { bal += delta(r); balOf.set(r.id, bal); }
+      const f = flows(list);
+      head = `<div class="summary s4">
+        <div><div class="k">입금</div><div class="v num inc">${won(f.inn)}</div></div>
+        <div><div class="k">출금</div><div class="v num exp">${won(f.out)}</div></div>
+        <div><div class="k">합계</div><div class="v num">${won(f.net)}</div></div>
+        ${showBal ? `<div><div class="k">누적잔액</div><div class="v num">${won(bal)}</div></div>` : ''}</div>`;
+      const days = groupDays(list);
+      for (const [d, rs] of days) {
+        const ff = flows(rs);
+        const dt = C.parseDate(d);
+        body += `<div class="day"><div class="dayhead"><span><b style="font-size:17px;color:var(--text)">${dt.getDate()}</b> ${C.DOW[dt.getDay()]}요일</span><span class="num"><span class="inc">${won(ff.inn)}원</span> &nbsp;<span class="exp">${won(ff.out)}원</span></span></div>
+          ${rs.map(r => rowHtml(r, showBal ? balOf.get(r.id) : null)).join('')}</div>`;
+      }
+      if (!list.length) body = '<div class="empty">이 달 기록이 없어요</div>';
+    } else {
+      const periods = [];
+      if (st.tab === 'month') {
+        const y = st.ym.slice(0, 4);
+        const now = C.todayStr().slice(0, 7);
+        for (let m = 12; m >= 1; m--) { const ym = `${y}-${pad(m)}`; if (ym <= now) periods.push([`${m}월`, ...monthRange(ym)]); }
+      } else {
+        const ys = [...new Set(S.all.filter(touches).map(r => r.t.slice(0, 4)))].sort().reverse();
+        for (const y of ys) periods.push([`${y}년`, `${y}-01-01`, `${y}-12-31`]);
+      }
+      const rows = periods.map(([lbl, f, t]) => {
+        const list = S.all.filter(r => touches(r) && inRange(r, f, t));
+        const fl = flows(list);
+        return `<div class="mrow"><div class="grow"><b>${lbl}</b></div><div class="num inc" style="min-width:92px;text-align:right">${won(fl.inn)}</div><div class="num exp" style="min-width:92px;text-align:right">${won(fl.out)}</div><div class="num" style="min-width:92px;text-align:right">${won(fl.net)}</div></div>`;
+      }).join('');
+      const all = periods.length ? S.all.filter(r => touches(r) && inRange(r, periods[periods.length - 1][1], periods[0][2])) : [];
+      const f = flows(all);
+      head = `<div class="summary"><div><div class="k">입금</div><div class="v num inc">${won(f.inn)}</div></div><div><div class="k">출금</div><div class="v num exp">${won(f.out)}</div></div><div><div class="k">합계</div><div class="v num">${won(f.net)}</div></div></div>`;
+      body = `<div class="card" style="padding:4px 14px"><div class="mrow muted" style="font-size:12px"><div class="grow"></div><div style="min-width:92px;text-align:right">입금</div><div style="min-width:92px;text-align:right">출금</div><div style="min-width:92px;text-align:right">합계</div></div>${rows || '<div class="empty">기록이 없어요</div>'}</div>`;
+    }
+    const navLbl = st.tab === 'day' ? ymLabel(st.ym) : st.tab === 'month' ? `${st.ym.slice(0, 4)}년` : '전체';
+    return `<div class="row between" style="margin-bottom:6px">
+        <div class="monthnav">${st.tab === 'year' ? '' : `<button class="iconbtn" data-act="ad_nav" data-v="-1">◀</button>`}<button class="lbl" data-act="ad_pick" ${st.tab === 'year' ? 'disabled' : ''}>${navLbl}${st.tab === 'year' ? '' : ' ▾'}</button>${st.tab === 'year' ? '' : `<button class="iconbtn" data-act="ad_nav" data-v="1">▶</button>`}</div>
+        <div class="row" style="gap:2px"><button class="iconbtn" data-act="ad_stat" title="통계">📊</button><button class="iconbtn" data-act="assetedit" data-id="${id}" title="편집">✎</button></div></div>
+      <div class="seg full" style="margin-bottom:10px">${[['day', '일일'], ['month', '월별'], ['year', '연별']].map(([k, n]) => `<button class="${st.tab === k ? 'on' : ''}" data-act="ad_tab" data-v="${k}">${n}</button>`).join('')}</div>
+      <div class="card">${head}</div>
+      ${perfRow()}
+      ${body}
+      <div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">
+        ${isLinkedCheck ? '' : `<button class="btn sm sub" data-act="adjust" data-id="${id}">현재 잔액 맞추기</button>`}
+        <button class="btn sm sub" data-act="filterasset" data-id="${id}">내역 탭에서 보기</button>
+      </div>
+      <div style="height:70px"></div>
+      <div class="adfab">${a.type === 'credit' ? `<button class="fab2" data-act="cardpay" data-id="${id}">결제</button>` : ''}<button class="fab2 plus" data-act="ad_new">+</button></div>`;
+  };
+  const el = openSheet(a.name, draw, null, { full: true });
+  el._refresh = draw;
+  const redraw = () => { const b = el.querySelector('.sheetbody'); b.innerHTML = draw(); };
+  el._local = {
+    ad_tab: t => { st.tab = t.dataset.v; redraw(); },
+    ad_nav: t => {
+      if (st.tab === 'day') st.ym = C.addMonths(st.ym, +t.dataset.v);
+      else st.ym = `${+st.ym.slice(0, 4) + +t.dataset.v}${st.ym.slice(4)}`;
+      redraw(); el.querySelector('.sheetbody').scrollTop = 0;
+    },
+    ad_pick: () => openPicker('custom', st.tab === 'month', ym => { st.ym = st.tab === 'month' ? `${ym.slice(0, 4)}${st.ym.slice(4)}` : ym; redraw(); }, st.ym),
+    ad_new: () => openEntry(null, { a: id, k: 'e', t: st.ym === C.todayStr().slice(0, 7) ? undefined : `${monthRange(st.ym)[1]} ${C.nowTime()}` }),
+    ad_stat: () => {
+      const [from, to] = monthRange(st.ym);
+      openSheet(`${a.name} · ${ymLabel(st.ym)}`, () => {
+        const list = S.all.filter(r => (r.a === id || linkedChecks.has(r.a)) && r.k === 'e' && inRange(r, from, to));
+        const bc = C.byCategory(list, from, to, 'e', []);
+        return `<div class="card">${donut(bc.rows, bc.total)}${bc.rows.map(([c, v]) => `<div class="catrow row" style="gap:10px"><span class="pct" style="background:${C.catColor(c)}">${Math.round(v / bc.total * 100)}%</span><span class="grow">${esc(c)}</span><span class="num">${won(v)}</span></div>`).join('') || '<div class="empty">지출이 없어요</div>'}</div>`;
+      });
+    },
+  };
 }
 
 function openAdjust(id) {
@@ -1185,6 +1305,7 @@ function openFilter() {
 }
 
 // ---------------- 입력 / 수정 ----------------
+const KTITLE = { e: '지출', i: '수입', t: '이체', adj: '잔액조정' };
 function openEntry(tx, preset = {}) {
   const editing = !!tx;
   const f = tx ? JSON.parse(JSON.stringify(tx)) : {
@@ -1192,142 +1313,230 @@ function openEntry(tx, preset = {}) {
     c: preset.c ?? '', m: preset.m || '', tags: preset.tags ? [...preset.tags] : [], x: '',
     t: preset.t || `${S.listMode === 'cal' && S.selDay ? S.selDay : C.todayStr()} ${C.nowTime()}`, src: 'app',
   };
+  f.amt = f.amt === '' || f.amt == null ? '' : String(f.amt);
   const touched = { c: !!preset.c || editing, a: !!preset.a || editing };
-  const assetOpts = (sel, list) => list.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
-  const draw = () => {
-    const assets = activeAssets();
-    const allA = sortedAssets();
-    const useList = (id) => (id && !assets.find(a => a.id === id)) ? allA : assets;
-    const tagSet = ['선결제', '실적제외'];
-    const extraTags = (f.tags || []).filter(t => !tagSet.includes(t));
-    const favs = (S.cfg.favorites || []).filter(x => x.k === f.k);
-    return `
-    ${preset.note ? `<div class="card" style="background:var(--accent-soft)">${esc(preset.note)}</div>` : ''}
-    ${!editing && favs.length ? `<div class="chips" style="margin-bottom:10px">${favs.map((x, i) => `<button class="chip" data-act="usefav" data-i="${(S.cfg.favorites || []).indexOf(x)}">⭐ ${esc(x.m || x.c)}</button>`).join('')}</div>` : ''}
-    <div class="seg full" style="margin-bottom:12px">
-      ${[['e', '지출'], ['i', '수입'], ['t', '이체']].map(([k, n]) => `<button class="${f.k === k ? 'on' : ''}" data-act="ekind" data-v="${k}">${n}</button>`).join('')}
-      ${f.k === 'adj' ? '<button class="on">잔액조정</button>' : ''}
-    </div>
-    <div class="field">
-      <input id="e_amt" class="amtinput num" inputmode="decimal" placeholder="0" value="${f.amt === '' ? '' : esc(String(f.amt))}" autocomplete="off">
-      <div class="calcrow">${['+', '-', '×', '÷', '='].map(o => `<button data-act="calc" data-v="${o}">${o}</button>`).join('')}<button data-act="calc" data-v="neg" title="마이너스">±</button></div>
-    </div>
-    <div class="grid2">
-      <div class="field"><label>날짜</label><input id="e_date" type="date" value="${f.t.slice(0, 10)}"></div>
-      <div class="field"><label>시간</label><input id="e_time" type="time" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></div>
-    </div>
-    <div class="field"><label>내용</label><input id="e_memo" list="memolist" value="${esc(f.m || '')}" placeholder="예: 점심 김밥천국" autocomplete="off"></div>
-    <div class="${f.k === 't' ? 'grid2' : ''}">
-      <div class="field"><label>${f.k === 't' ? '보내는 자산' : '자산'}</label><select id="e_asset">${f.a ? '' : '<option value="">선택</option>'}${assetOpts(f.a, useList(f.a))}</select></div>
-      ${f.k === 't' ? `<div class="field"><label>받는 자산</label><select id="e_to"><option value="">선택</option>${assetOpts(f.to, useList(f.to))}</select></div>` : ''}
-    </div>
-    ${f.k === 'e' || f.k === 'i' ? `<div class="field"><label>분류</label><div class="chips">${cats(f.k).map(c => `<button class="chip ${f.c === c ? 'on' : ''}" data-act="ecat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}<button class="chip ghost" data-act="newcat">+ 추가</button></div></div>` : ''}
-    <div class="field"><label>태그</label><div class="chips">${tagSet.map(t => `<button class="chip ${(f.tags || []).includes(t) ? 'on' : ''}" data-act="etag" data-v="${t}">${t}</button>`).join('')}${extraTags.map(t => `<button class="chip on" data-act="etag" data-v="${esc(t)}">${esc(t)} ✕</button>`).join('')}<button class="chip ghost" data-act="newtag">+ 태그</button></div></div>
-    <div class="field"><label>메모</label><input id="e_x" value="${esc(f.x || '')}" placeholder="추가로 적어둘 것"></div>
-    <button class="btn block" data-act="esave">${editing ? '수정 저장' : '저장'}</button>
-    ${!editing ? '<button class="btn sub block" data-act="esavenext" style="margin-top:8px">저장하고 계속 입력</button>' : ''}
-    <div class="row" style="gap:8px;margin-top:10px;justify-content:center;flex-wrap:wrap">
-      ${f.k !== 'adj' ? '<button class="link" data-act="efav">⭐ 자주 쓰는 내역에 추가</button>' : ''}
-      ${editing ? '<button class="link" data-act="ecopy">복사해서 새로 입력</button><button class="link exp" data-act="edel">삭제</button>' : ''}
-    </div>
-    ${editing && tx.src && tx.src !== 'app' ? `<div class="muted" style="text-align:center;margin-top:8px">가져온 기록 (${{ weple: '위플가계부', ventoy: '벤토이', pyeon: '편한가계부', bank: '엑셀 가져오기' }[tx.src] || tx.src})</div>` : ''}
-    <datalist id="memolist">${[...S.memoIdx.keys()].slice(0, 400).map(m => `<option value="${esc(m)}">`).join('')}</datalist>`;
+  const rep = { mode: null, n: 3, cycle: 'month' }; // 반복/할부
+  let panel = null; // 'amt' | 'cat' | 'asset' | 'to' | 'date' | 'tag' | 'rep' | null
+  let showX = !!f.x;
+  const isTr = () => f.k === 't';
+  const fmtDate = t => { const d = C.parseDate(t); return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}. (${C.DOW[d.getDay()]})${t.length > 10 ? ' ' + t.slice(11, 16) : ''}`; };
+  const amtDisp = () => {
+    if (f.amt === '') return '';
+    const v = C.evalAmount(f.amt);
+    const isExpr = /[+\-*/×÷]/.test(f.amt.replace(/^-/, ''));
+    return isExpr ? esc(f.amt.replace(/\*/g, '×').replace(/\//g, '÷')) + (Number.isFinite(v) ? ` <span class="muted">= ${won(v)}</span>` : '') : (Number.isFinite(v) ? won(v) : esc(f.amt));
   };
-  const bind = el => {
-    const amt = el.querySelector('#e_amt');
-    amt.addEventListener('blur', () => { const v = C.evalAmount(amt.value); if (Number.isFinite(v) && /[+\-*/×÷]/.test(amt.value.replace(/^-/, ''))) amt.value = v; });
-    el.querySelector('#e_memo').addEventListener('change', e => {
+  const accent = () => (f.k === 'i' ? 'var(--inc)' : f.k === 'e' ? 'var(--exp)' : 'var(--text)');
+  const repLabel = () => rep.mode === 'inst' ? `할부 ${rep.n}개월` : rep.mode === 'rep' ? `${rep.cycle === 'week' ? '매주' : '매달'} ${rep.n}회` : '반복/할부';
+  const assetGrid = (sel, act) => `<div class="kgrid">${activeAssets().map(a => `<button class="${a.id === sel ? 'on' : ''}" data-act="${act}" data-v="${a.id}">${esc(a.name)}</button>`).join('')}<button data-act="e_addasset" class="muted">추가</button></div>`;
+  const panelHtml = () => {
+    if (panel === 'amt') {
+      const keys = [['+', '-', '×', '÷'], ['7', '8', '9', '='], ['4', '5', '6', '.'], ['1', '2', '3', '⌫'], ['00', '0', '000', '확인']];
+      return `<div class="phead"><span>금액</span><button class="iconbtn" data-act="e_close">✕</button></div>
+        <div class="keypad">${keys.flat().map(k => `<button class="${k === '확인' ? 'ok' : /[+\-×÷=]/.test(k) ? 'op' : ''}" data-act="e_key" data-v="${k}">${k}</button>`).join('')}</div>`;
+    }
+    if (panel === 'cat') {
+      return `<div class="phead"><span>분류</span><span><button class="iconbtn" data-act="e_catmgr" title="분류 관리">✎</button><button class="iconbtn" data-act="e_close">✕</button></span></div>
+        <div class="kgrid">${cats(f.k).map(c => `<button class="${f.c === c ? 'on' : ''}" data-act="e_cat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}<button data-act="e_newcat" class="muted">추가</button></div>`;
+    }
+    if (panel === 'asset' || panel === 'to') {
+      return `<div class="phead"><span>${panel === 'to' ? '입금 자산' : isTr() ? '출금 자산' : '자산'}</span><span><button class="iconbtn" data-act="e_assetmgr" title="자산 관리">✎</button><button class="iconbtn" data-act="e_close">✕</button></span></div>
+        ${assetGrid(panel === 'to' ? f.to : f.a, panel === 'to' ? 'e_to' : 'e_asset')}`;
+    }
+    if (panel === 'date') {
+      const d = f.t.slice(0, 10);
+      const y = C.parseDate(C.todayStr()); y.setDate(y.getDate() - 1);
+      return `<div class="phead"><span>날짜</span><button class="iconbtn" data-act="e_close">✕</button></div>
+        <div style="padding:12px">
+          <div class="grid2"><input id="e_date" type="date" value="${d}"><input id="e_time" type="time" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></div>
+          <div class="row" style="gap:8px;margin-top:10px"><button class="btn sm sub" data-act="e_day" data-v="${C.todayStr()}">오늘</button><button class="btn sm sub" data-act="e_day" data-v="${C.ymd(y)}">어제</button><span class="grow"></span><button class="btn sm" data-act="e_close">확인</button></div>
+        </div>`;
+    }
+    if (panel === 'tag') {
+      const known = [...new Set(['선결제', '실적제외', ...S.all.slice(0, 3000).flatMap(r => r.tags || [])])];
+      return `<div class="phead"><span>태그</span><button class="iconbtn" data-act="e_close">✕</button></div>
+        <div class="chips" style="padding:12px">${known.map(t => `<button class="chip ${(f.tags || []).includes(t) ? 'on' : ''}" data-act="e_tag" data-v="${esc(t)}">${esc(t)}</button>`).join('')}<button class="chip ghost" data-act="e_newtag">+ 새 태그</button></div>`;
+    }
+    if (panel === 'rep') {
+      const ns = rep.mode === 'inst' ? [2, 3, 4, 5, 6, 10, 12, 24] : [2, 3, 4, 6, 12, 24];
+      const v = C.evalAmount(f.amt);
+      return `<div class="phead"><span>반복/할부</span><button class="iconbtn" data-act="e_close">✕</button></div>
+        <div style="padding:12px">
+          <div class="seg full" style="margin-bottom:10px">${[[null, '안 함'], ['inst', '할부'], ['rep', '반복']].map(([k, n]) => `<button class="${rep.mode === k ? 'on' : ''}" data-act="e_repmode" data-v="${k || ''}">${n}</button>`).join('')}</div>
+          ${rep.mode ? `${rep.mode === 'rep' ? `<div class="seg full" style="margin-bottom:10px"><button class="${rep.cycle === 'month' ? 'on' : ''}" data-act="e_repcyc" data-v="month">매달</button><button class="${rep.cycle === 'week' ? 'on' : ''}" data-act="e_repcyc" data-v="week">매주</button></div>` : ''}
+            <div class="chips">${ns.map(n => `<button class="chip ${rep.n === n ? 'on' : ''}" data-act="e_repn" data-v="${n}">${rep.mode === 'inst' ? `${n}개월` : `${n}회`}</button>`).join('')}</div>
+            <div class="progress-note">${rep.mode === 'inst'
+              ? `금액을 ${rep.n}개로 나눠 달마다 기록해요${Number.isFinite(v) ? ` (한 달 약 ${won(Math.floor(v / rep.n))}원)` : ''}. 내용 뒤에 (1/${rep.n}) 처럼 붙어요.`
+              : `같은 기록을 ${rep.cycle === 'week' ? '매주' : '매달'} 같은 날로 ${rep.n}번 만들어요 (첫 기록 포함).`}</div>` : ''}
+          <button class="btn sm block" data-act="e_close" style="margin-top:12px">확인</button>
+        </div>`;
+    }
+    return '';
+  };
+  const line = (key, label, valueHtml, act, extra = '') => `<div class="erow ${panel === key ? 'on' : ''}" data-act="${act}" style="${panel === key ? `--ac:${accent()}` : ''}"><span class="elabel">${label}</span><span class="eval">${valueHtml}</span>${extra}</div>`;
+  const draw = () => {
+    const tagChips = (f.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join(' ');
+    const favs = (S.cfg.favorites || []);
+    return `
+    ${preset.note ? `<div class="card" style="background:var(--accent-soft);margin-bottom:10px">${esc(preset.note)}</div>` : ''}
+    <div class="ktabs">${[['i', '수입'], ['e', '지출'], ['t', '이체']].map(([k, n]) => `<button class="${f.k === k ? 'on k' + k : ''}" data-act="e_kind" data-v="${k}">${n}</button>`).join('')}${f.k === 'adj' ? '<button class="on">잔액조정</button>' : ''}</div>
+    <div class="eform">
+      ${line('date', '날짜', esc(fmtDate(f.t)), 'e_open_date', editing ? '' : `<button class="repbtn ${rep.mode ? 'on' : ''}" data-act="e_open_rep">🔁<br><small>${repLabel()}</small></button>`)}
+      ${line('amt', '금액', amtDisp() || '<span class="ph">0</span>', 'e_open_amt')}
+      ${isTr() ? '' : line('cat', '분류', f.c ? esc(f.c) : '<span class="ph">선택</span>', 'e_open_cat')}
+      ${line('asset', isTr() ? '출금' : '자산', f.a ? esc(assetName(f.a)) : '<span class="ph">선택</span>', 'e_open_asset')}
+      ${isTr() ? line('to', '입금', f.to ? esc(assetName(f.to)) : '<span class="ph">선택</span>', 'e_open_to') : ''}
+      <div class="erow"><span class="elabel">내용</span><input id="e_memo" class="einput" list="memolist" value="${esc(f.m || '')}" autocomplete="off" placeholder=""><button class="iconbtn" data-act="e_togx" title="메모">${showX ? '🗒' : '❕'}</button></div>
+      ${showX ? `<div class="erow"><span class="elabel">메모</span><input id="e_x" class="einput" value="${esc(f.x || '')}" placeholder="추가로 적어둘 것"></div>` : ''}
+    </div>
+    <div class="row" style="gap:8px;margin:12px 0;flex-wrap:wrap"><button class="chip ghost" data-act="e_open_tag">+ 태그</button>${tagChips}</div>
+    ${panel ? '' : `
+      <button class="btn block" data-act="esave">${editing ? '수정 저장' : '저장'}</button>
+      ${!editing ? '<button class="btn sub block" data-act="esavenext" style="margin-top:8px">저장하고 계속 입력</button>' : ''}
+      <div class="row" style="gap:12px;margin-top:12px;justify-content:center;flex-wrap:wrap">
+        ${editing ? '<button class="link" data-act="ecopy">복사해서 새로 입력</button><button class="link exp" data-act="edel">삭제</button>' : ''}
+      </div>
+      ${editing && tx.src && tx.src !== 'app' ? `<div class="muted" style="text-align:center;margin-top:8px">가져온 기록 (${{ weple: '위플가계부', ventoy: '벤토이', pyeon: '편한가계부', bank: '엑셀 가져오기' }[tx.src] || tx.src})</div>` : ''}`}
+    <div style="height:${panel ? 330 : 20}px"></div>
+    <datalist id="memolist">${[...S.memoIdx.keys()].slice(0, 400).map(m => `<option value="${esc(m)}">`).join('')}</datalist>
+    ${panel ? `<div class="epanel">${panelHtml()}</div>` : ''}`;
+  };
+  const title = () => editing ? `${KTITLE[f.k]} 수정` : KTITLE[f.k];
+  const el = openSheet(title(), draw, null, { full: true, headExtra: `<button class="iconbtn" data-act="e_fav" title="자주 쓰는 내역">⭐</button>` });
+  const readText = () => {
+    const m = el.querySelector('#e_memo'); if (m) f.m = m.value.trim();
+    const x = el.querySelector('#e_x'); if (x) f.x = x.value.trim();
+    const d = el.querySelector('#e_date'), tm = el.querySelector('#e_time');
+    if (d && d.value) f.t = d.value + (tm && tm.value ? ` ${tm.value}` : '');
+  };
+  const bindMemo = () => {
+    const m = el.querySelector('#e_memo');
+    if (!m) return;
+    m.addEventListener('focus', () => { if (panel) { readText(); panel = null; redraw(true); } });
+    m.addEventListener('change', e => {
       const hit = S.memoIdx.get(e.target.value.trim());
       if (!hit) return;
-      read();
+      readText();
       if (!touched.c && hit.k === f.k && hit.c) f.c = hit.c;
       if (!touched.a && hit.a && S.amap.get(hit.a) && !S.amap.get(hit.a).closed) f.a = hit.a;
       if (f.k === 't' && hit.to && !f.to) f.to = hit.to;
       redraw();
     });
+    const d = el.querySelector('#e_date'), tm = el.querySelector('#e_time');
+    if (d) d.addEventListener('change', () => { readText(); el.querySelector('.erow.on .eval').textContent = fmtDate(f.t); });
+    if (tm) tm.addEventListener('change', () => { readText(); el.querySelector('.erow.on .eval').textContent = fmtDate(f.t); });
   };
-  const el = openSheet(editing ? '기록 수정' : '새 기록', draw, el => {
-    bind(el);
-    if (!editing && !preset.amt) setTimeout(() => el.querySelector('#e_amt').focus(), 50);
-  });
-  const read = () => {
-    const q = s => el.querySelector(s);
-    f.amt = q('#e_amt').value;
-    const time = q('#e_time').value;
-    f.t = q('#e_date').value + (time ? ` ${time}` : '');
-    f.m = q('#e_memo').value.trim();
-    f.a = q('#e_asset').value;
-    if (q('#e_to')) f.to = q('#e_to').value;
-    f.x = q('#e_x').value.trim();
+  const redraw = (keepFocus) => {
+    const b = el.querySelector('.sheetbody'); const sc = b.scrollTop;
+    const focusMemo = keepFocus && document.activeElement && document.activeElement.id === 'e_memo';
+    b.innerHTML = draw(); b.scrollTop = sc;
+    el.querySelector('.sheethead h2').textContent = title();
+    bindMemo();
+    if (focusMemo) { const m = el.querySelector('#e_memo'); m.focus(); m.setSelectionRange(m.value.length, m.value.length); }
   };
-  const redraw = () => { const body = el.querySelector('.sheetbody'); const st = body.scrollTop; body.innerHTML = draw(); body.scrollTop = st; bind(el); };
-  const save = async (next) => {
-    read();
+  bindMemo();
+  const open = p => { readText(); if (document.activeElement) document.activeElement.blur(); panel = panel === p ? null : p; redraw(); };
+  const next = () => {
+    if (isTr()) { panel = !f.a ? 'asset' : !f.to ? 'to' : null; }
+    else panel = !f.c ? 'cat' : (!f.a ? 'asset' : null);
+    redraw();
+    if (!panel) setTimeout(() => { const m = el.querySelector('#e_memo'); if (m && !f.m) m.focus(); }, 30);
+  };
+  const buildRecords = (base) => {
+    if (!rep.mode || editing) return [base];
+    const out = [];
+    const d0 = C.parseDate(base.t);
+    const time = base.t.length > 10 ? base.t.slice(10) : '';
+    const n = rep.n;
+    const each = rep.mode === 'inst' ? Math.floor(base.amt / n) : base.amt;
+    const first = rep.mode === 'inst' ? base.amt - each * (n - 1) : base.amt;
+    for (let i = 0; i < n; i++) {
+      let ds;
+      if (rep.mode === 'rep' && rep.cycle === 'week') { const d = new Date(d0); d.setDate(d.getDate() + 7 * i); ds = C.ymd(d); }
+      else { const ym = C.addMonths(base.t.slice(0, 7), i); ds = `${ym}-${pad(Math.min(d0.getDate(), C.daysIn(+ym.slice(0, 4), +ym.slice(5))))}`; }
+      const r = { ...base, id: i === 0 ? base.id : rid(), t: ds + time, amt: i === 0 ? first : each };
+      if (rep.mode === 'inst') r.m = `${base.m || base.c || ''} (${i + 1}/${n})`.trim();
+      out.push(r);
+    }
+    return out;
+  };
+  const save = async (keepGoing) => {
+    readText();
     const amt = C.evalAmount(f.amt);
-    if (!Number.isFinite(amt) || amt === 0) { toast('금액을 입력해주세요'); return; }
+    if (!Number.isFinite(amt) || amt === 0) { toast('금액을 입력해주세요'); panel = 'amt'; redraw(); return; }
     if (!f.t || f.t.length < 10) { toast('날짜를 입력해주세요'); return; }
-    if (!f.a) { toast('자산을 골라주세요'); return; }
-    if (f.k === 't' && (!f.to || f.to === f.a)) { toast('받는 자산을 골라주세요'); return; }
-    if ((f.k === 'e' || f.k === 'i') && !f.c) { toast('분류를 골라주세요'); return; }
+    if (!f.a) { toast('자산을 골라주세요'); panel = 'asset'; redraw(); return; }
+    if (isTr() && (!f.to || f.to === f.a)) { toast('입금 자산을 골라주세요'); panel = 'to'; redraw(); return; }
+    if ((f.k === 'e' || f.k === 'i') && !f.c) { toast('분류를 골라주세요'); panel = 'cat'; redraw(); return; }
     const rec = { id: f.id, t: f.t, k: f.k, amt, a: f.a, src: f.src || 'app' };
-    if (f.k === 't') rec.to = f.to;
-    if (f.k === 'e' || f.k === 'i') rec.c = f.c;
-    if (f.k === 'adj' && f.c) rec.c = f.c;
+    if (isTr()) rec.to = f.to;
+    if (f.k === 'e' || f.k === 'i' || (f.k === 'adj' && f.c)) rec.c = f.c;
     if (f.m) rec.m = f.m;
     if (f.tags && f.tags.length) rec.tags = f.tags;
     if (f.x) rec.x = f.x;
     S.lastAsset = f.a;
-    if (!next) closeSheet();
-    await saveTx(rec, editing ? tx : null);
-    toast(editing ? '수정했어요' : '저장했어요');
-    if (next) {
-      f.id = rid(); f.amt = ''; f.m = ''; f.x = ''; f.tags = []; touched.c = false;
-      redraw();
-      el.querySelector('#e_amt').focus();
+    const recs = buildRecords(rec);
+    if (!keepGoing) closeSheet();
+    if (recs.length > 1) await addRecords(recs, null);
+    else { await saveTx(rec, editing ? tx : null); toast(editing ? '수정했어요' : '저장했어요'); }
+    if (keepGoing) {
+      f.id = rid(); f.amt = ''; f.m = ''; f.x = ''; f.tags = []; touched.c = false; rep.mode = null;
+      panel = 'amt'; redraw();
     }
   };
   el._local = {
-    ekind: t => { read(); f.k = t.dataset.v; if (!cats(f.k).includes(f.c)) f.c = ''; redraw(); },
-    ecat: t => { read(); f.c = t.dataset.v; touched.c = true; redraw(); },
-    etag: t => { read(); const v = t.dataset.v; f.tags = (f.tags || []).includes(v) ? f.tags.filter(x => x !== v) : [...(f.tags || []), v]; redraw(); },
-    newtag: () => { read(); const v = (prompt('태그 이름') || '').trim(); if (v && !(f.tags || []).includes(v)) f.tags = [...(f.tags || []), v]; redraw(); },
-    newcat: async () => {
-      read();
+    e_kind: t => { readText(); f.k = t.dataset.v; if (!isTr() && !cats(f.k).includes(f.c)) f.c = ''; panel = null; redraw(); },
+    e_open_date: () => open('date'), e_open_amt: () => open('amt'), e_open_cat: () => open('cat'),
+    e_open_asset: () => open('asset'), e_open_to: () => open('to'), e_open_tag: () => open('tag'), e_open_rep: () => open('rep'),
+    e_close: () => { readText(); panel = null; redraw(); },
+    e_day: t => { readText(); f.t = t.dataset.v + (f.t.length > 10 ? f.t.slice(10) : ''); redraw(); },
+    e_key: t => {
+      const k = t.dataset.v;
+      if (k === '확인' || k === '=') {
+        const v = C.evalAmount(f.amt);
+        if (f.amt !== '' && Number.isFinite(v)) f.amt = String(v);
+        if (k === '확인') return next();
+      } else if (k === '⌫') f.amt = f.amt.slice(0, -1);
+      else if ('+-×÷'.includes(k)) { if (f.amt === '' && k !== '-') return; f.amt = f.amt.replace(/[+\-×÷*/]$/, '') + (k === '×' ? '*' : k === '÷' ? '/' : k); if (f.amt === '') f.amt = '-'; }
+      else f.amt = (f.amt === '0' ? '' : f.amt) + k;
+      const ev = el.querySelector('.erow.on .eval'); if (ev) ev.innerHTML = amtDisp() || '<span class="ph">0</span>';
+    },
+    e_cat: t => { f.c = t.dataset.v; touched.c = true; next(); },
+    e_asset: t => { f.a = t.dataset.v; touched.a = true; next(); },
+    e_to: t => { f.to = t.dataset.v; next(); },
+    e_tag: t => { const v = t.dataset.v; f.tags = (f.tags || []).includes(v) ? f.tags.filter(x => x !== v) : [...(f.tags || []), v]; redraw(); },
+    e_newtag: () => { const v = (prompt('태그 이름') || '').trim(); if (v && !(f.tags || []).includes(v)) f.tags = [...(f.tags || []), v]; redraw(); },
+    e_newcat: async () => {
       const v = (prompt(`새 ${f.k === 'i' ? '수입' : '지출'} 분류 이름`) || '').trim();
       if (!v) return;
       const key = f.k === 'i' ? 'income' : 'expense';
       if (!S.cfg.categories[key].includes(v)) { S.cfg.categories[key].push(v); await saveCfg(); }
-      f.c = v; touched.c = true; redraw();
+      f.c = v; touched.c = true; next();
     },
-    calc: t => {
-      const inp = el.querySelector('#e_amt');
-      const v = t.dataset.v;
-      if (v === '=') { const r = C.evalAmount(inp.value); if (Number.isFinite(r)) inp.value = r; }
-      else if (v === 'neg') { const r = C.evalAmount(inp.value); inp.value = Number.isFinite(r) ? -r : '-'; }
-      else inp.value = inp.value + v;
-      inp.focus();
+    e_catmgr: () => openCatMgr(),
+    e_assetmgr: () => openAssetMgr(),
+    e_addasset: () => openAssetEdit(),
+    e_togx: () => { readText(); showX = !showX; redraw(); if (showX) setTimeout(() => el.querySelector('#e_x').focus(), 30); },
+    e_repmode: t => { rep.mode = t.dataset.v || null; if (rep.mode === 'inst' && ![2, 3, 4, 5, 6, 10, 12, 24].includes(rep.n)) rep.n = 3; redraw(); },
+    e_repcyc: t => { rep.cycle = t.dataset.v; redraw(); },
+    e_repn: t => { rep.n = +t.dataset.v; redraw(); },
+    e_fav: () => {
+      readText();
+      const favs = S.cfg.favorites || [];
+      const sh = openSheet('자주 쓰는 내역', () => `<div class="card">${favs.map((x, i) => `<div class="catrow row" data-act="fv_use" data-i="${i}"><div class="grow"><div>${esc(x.m || x.c || '')}</div><div class="muted">${KTITLE[x.k]} · ${esc(x.c || '')} · ${esc(assetName(x.a))}</div></div><span class="num">${x.amt ? won(x.amt) : ''}</span></div>`).join('') || '<div class="empty" style="padding:16px 0">아직 없어요</div>'}</div>
+        ${f.k !== 'adj' ? '<button class="btn sub block" data-act="fv_add">지금 입력 중인 내용을 추가</button>' : ''}`);
+      sh._local = {
+        fv_use: t => { const x = favs[+t.dataset.i]; Object.assign(f, { k: x.k, c: x.c || '', a: x.a || f.a, to: x.to || '', m: x.m || '', tags: x.tags ? [...x.tags] : [] }); if (x.amt) f.amt = String(x.amt); touched.c = true; touched.a = true; closeSheet(); panel = f.amt ? null : 'amt'; redraw(); },
+        fv_add: async () => { const amt = C.evalAmount(f.amt); S.cfg.favorites = [...favs, { k: f.k, c: f.c || null, a: f.a || null, to: f.to || null, m: f.m || '', tags: f.tags || [], amt: Number.isFinite(amt) && amt ? amt : null }]; await saveCfg(); closeSheet(); toast('자주 쓰는 내역에 추가했어요'); },
+      };
     },
-    usefav: t => {
-      const x = S.cfg.favorites[+t.dataset.i];
-      read();
-      Object.assign(f, { k: x.k, c: x.c || '', a: x.a || f.a, to: x.to || '', m: x.m || '', tags: x.tags ? [...x.tags] : [] });
-      if (x.amt) f.amt = x.amt;
-      touched.c = true; touched.a = true;
-      redraw();
-    },
-    efav: async () => {
-      read();
-      const amt = C.evalAmount(f.amt);
-      const fav = { k: f.k, c: f.c || null, a: f.a || null, to: f.to || null, m: f.m || '', tags: f.tags || [], amt: Number.isFinite(amt) && amt ? amt : null };
-      S.cfg.favorites = [...(S.cfg.favorites || []), fav];
-      await saveCfg();
-      toast('자주 쓰는 내역에 추가했어요');
-    },
-    ecopy: () => { read(); closeSheet(); const c = { ...f }; openEntry(null, { k: c.k, a: c.a, to: c.to, c: c.c, m: c.m, amt: C.evalAmount(c.amt) }); },
+    ecopy: () => { readText(); closeSheet(); openEntry(null, { k: f.k, a: f.a, to: f.to, c: f.c, m: f.m, amt: C.evalAmount(f.amt), tags: f.tags }); },
     edel: async () => { if (!confirm('이 기록을 삭제할까요?')) return; closeSheet(); await saveTx(null, tx); toast('삭제했어요'); },
     esave: () => save(false),
     esavenext: () => save(true),
   };
+  // 새 기록은 금액부터
+  if (!editing && (f.amt === '' || f.amt == null)) { panel = 'amt'; redraw(); }
 }
 
 // ---------------- 검색 / 필터 ----------------
@@ -1592,14 +1801,15 @@ function openReplace() {
 }
 
 // ---------------- 날짜 고르기 ----------------
-function openPicker(k, yearOnly) {
-  const cur = k === 'list' ? S.ym : k === 'stat' ? (yearOnly ? `${S.statYear}-01` : S.statYm) : (S.assetYm || C.todayStr().slice(0, 7));
+function openPicker(k, yearOnly, cb, curYm) {
+  const cur = curYm ? curYm : k === 'list' ? S.ym : k === 'stat' ? (yearOnly ? `${S.statYear}-01` : S.statYm) : (S.assetYm || C.todayStr().slice(0, 7));
   const nowYm = C.todayStr().slice(0, 7);
   const firstY = S.all.length ? +S.all[S.all.length - 1].t.slice(0, 4) : +nowYm.slice(0, 4);
   const lastY = Math.max(+nowYm.slice(0, 4), S.all.length ? +S.all[0].t.slice(0, 4) : 0);
   let py = +cur.slice(0, 4);
   const has = new Set(S.months.keys());
   const apply = ym => {
+    if (cb) { closeSheet(); cb(ym); return; }
     if (k === 'list') S.ym = yearOnly ? `${ym.slice(0, 4)}${S.ym.slice(4)}` : ym;
     else if (k === 'stat') { if (yearOnly) S.statYear = ym.slice(0, 4); else S.statYm = ym; }
     else S.assetYm = ym;
@@ -1882,10 +2092,10 @@ function exportCSV() {
 }
 
 // ---------------- 시트 (팝업) ----------------
-function openSheet(title, draw, mount) {
+function openSheet(title, draw, mount, opts = {}) {
   const bg = document.createElement('div');
   bg.className = 'sheetbg';
-  bg.innerHTML = `<div class="sheet" role="dialog"><div class="sheethead"><h2>${esc(title)}</h2><button class="iconbtn" data-act="close">✕</button></div><div class="sheetbody">${draw()}</div></div>`;
+  bg.innerHTML = `<div class="sheet ${opts.full ? 'full' : ''}" role="dialog"><div class="sheethead">${opts.full ? '<button class="iconbtn" data-act="close">‹</button>' : ''}<h2>${esc(title)}</h2>${opts.headExtra || ''}${opts.full ? '' : '<button class="iconbtn" data-act="close">✕</button>'}</div><div class="sheetbody">${draw()}</div></div>`;
   bg._draw = draw;
   bg._mount = mount;
   bg._refresh = null;
@@ -1951,7 +2161,7 @@ document.addEventListener('click', async e => {
       else S.statYear = String(+S.statYear + +t.dataset.v);
       render(); break;
     case 'catdetail': openCatDetail(t.dataset.v); break;
-    case 'asset': live(openAssetWrap(t.dataset.id)); break;
+    case 'asset': openAsset(t.dataset.id); break;
     case 'adjust': openAdjust(t.dataset.id); break;
     case 'adjustsave': await doAdjust(t.dataset.id); break;
     case 'assetmgr': live(openAssetMgrWrap()); break;
@@ -1988,6 +2198,5 @@ document.addEventListener('change', async e => {
 
 // live 시트 래퍼: 마지막에 연 시트를 반환
 function lastSheet() { return sheets.lastElementChild; }
-function openAssetWrap(id) { openAsset(id); return lastSheet(); }
 function openAssetMgrWrap() { openAssetMgr(); return lastSheet(); }
 function openCardDetailWrap(id) { openCardDetail(id); return lastSheet(); }
