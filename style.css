@@ -302,3 +302,18 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 /* 전체 화면 제목 가운데 정렬: 왼쪽(뒤로)·오른쪽 칸 너비를 같게 */
 .sheet.full .sheethead { display: grid; grid-template-columns: 44px 1fr 44px; padding-left: 8px; padding-right: 8px; }
 .sheet.full .sheethead h2 { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 자산 탭: 편한가계부처럼 가장자리까지 꽉 차게 */
+.atop { position: sticky; top: 0; z-index: 5; background: var(--bg); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding: calc(8px + env(safe-area-inset-top)) 8px 8px 16px; border-bottom: 1px solid var(--line); }
+.atop h1 { margin: 0; font-size: 19px; font-weight: 700; text-align: center; }
+.mlbl { font-size: 15px; font-weight: 600; color: var(--sub); padding: 4px 6px; border-radius: 8px; }
+.asum { background: var(--card); padding: 10px 8px; border-bottom: 1px solid var(--line); }
+.asum .v { font-size: 18px; }
+.aflat { margin: 0 -12px; }
+#app > .aflat, .aflat { margin: 0; }
+.agroup { background: var(--card); }
+.agroup .ghead { padding: 12px 16px 8px; margin-top: 6px; background: var(--bg); font-size: 14px; border-bottom: 1px solid var(--line); }
+.agroup .item { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.agroup .item .t1 { font-size: 15px; }
+.agroup .item .num { font-size: 15px; }
+.agroup .gcol { min-width: 112px; }

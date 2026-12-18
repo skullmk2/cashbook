@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=9';
+import * as C from './core.js?v=10';
 
 const { won, esc, pad, rid } = C;
 
@@ -225,7 +225,7 @@ function ensureChrome() {
     document.body.appendChild(fab);
   }
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === S.tab));
-  document.querySelector('.fab').classList.toggle('hidden', S.tab === 'list');
+  document.querySelector('.fab').classList.toggle('hidden', S.tab === 'list' || S.tab === 'assets');
   document.body.classList.add('hastabs');
   document.body.classList.toggle('withqbar', S.tab === 'list');
 }
@@ -734,7 +734,7 @@ function viewAssets() {
     if (a.type === 'check' && a.linked) { const u = mode === 'month' ? checkUsage(a, from, to) : checkUsage(a); return { v: -u, skip: true }; }
     return { v: mode === 'month' ? (monthBal.get(a.id) || 0) : displayBal(a) };
   };
-  const order = ['cash', 'bank', 'pay', 'check', 'credit', 'invest', 'loan', 'etc'];
+  const order = ['cash', 'bank', 'credit', 'check', 'pay', 'invest', 'loan', 'etc'];
   const groups = new Map(order.map(k => [k, []]));
   const closed = [];
   for (const a of sortedAssets()) (a.closed ? closed : (groups.get(a.type) || groups.get('etc'))).push(a);
@@ -757,36 +757,31 @@ function viewAssets() {
       const dues = list.map(a => (cardDue(a).b)).filter(Boolean);
       const pendDates = dues.filter(b => b.pending).map(b => b.pending.payDate);
       const curDates = dues.filter(b => b.current.amt).map(b => b.current.payDate);
-      h += `<div class="day"><div class="ghead"><span>카드</span>
+      h += `<div class="agroup"><div class="ghead"><span>카드</span>
         ${showP ? `<span class="gcol"><small>결제예정금액</small>${money(sumP, sumP > 0)}</span>` : ''}
         <span class="gcol"><small>${showP ? '미결제금액' : '그 달 사용'}</small>${money(sumU, sumU > 0)}</span></div>
-        ${showP && (pendDates.length || curDates.length) ? `<div class="muted" style="padding:6px 16px;border-bottom:1px solid var(--line)">${pendDates.length ? `결제예정 ${dateSpan(pendDates)} 출금 · ` : ''}${curDates.length ? `다음 결제 ${dateSpan(curDates)}` : ''}</div>` : ''}
         ${list.map(a => { const o = vals.get(a.id); return `<div class="item" data-act="asset" data-id="${a.id}"><div class="grow t1">${esc(a.name)}</div>${showP ? `<div class="gcol">${money(o.cols[0], o.cols[0] > 0)}</div>` : ''}<div class="gcol">${money(o.cols[1], o.cols[1] > 0)}</div></div>`; }).join('')}
       </div>`;
       continue;
     }
     const sub = list.reduce((s, a) => s + vals.get(a.id).v, 0);
-    h += `<div class="day"><div class="ghead"><span>${C.typeName(k)}</span>${money(sub)}</div>
-      ${list.map(a => { const o = vals.get(a.id); return `<div class="item" data-act="asset" data-id="${a.id}"><div class="grow"><div class="t1">${esc(a.name)}</div>${a.type === 'check' && a.linked ? `<div class="t2">${esc(assetName(a.linked))}에서 출금 · ${mode === 'month' ? '이 달' : '이번 달'} 사용</div>` : ''}</div>${money(o.v)}</div>`; }).join('')}
+    h += `<div class="agroup"><div class="ghead"><span>${C.typeName(k)}</span>${money(sub)}</div>
+      ${list.map(a => { const o = vals.get(a.id); return `<div class="item" data-act="asset" data-id="${a.id}"><div class="grow"><div class="t1">${esc(a.name)}</div>${a.type === 'check' && a.linked ? `<div class="t2">${esc(assetName(a.linked))} 연결</div>` : ''}</div>${money(o.v)}</div>`; }).join('')}
     </div>`;
   }
   if (closed.length) {
-    h += `<details class="day"><summary class="ghead" style="cursor:pointer">해지·숨김 (${closed.length})</summary>${closed.map(a => `<div class="item" data-act="asset" data-id="${a.id}"><div class="grow t1">${esc(a.name)}</div><span class="muted">${C.typeName(a.type)}</span></div>`).join('')}</details>`;
+    h += `<details class="agroup"><summary class="ghead" style="cursor:pointer">해지·숨김 (${closed.length})</summary>${closed.map(a => `<div class="item" data-act="asset" data-id="${a.id}"><div class="grow t1">${esc(a.name)}</div><span class="muted">${C.typeName(a.type)}</span></div>`).join('')}</details>`;
   }
+  const lbl = mode === 'month' ? `<button class="mlbl" data-act="pick" data-k="asset">${isCur ? `${+ym.slice(5)}월` : `${ym.slice(2, 4)}.${+ym.slice(5)}월`} ▾</button>` : '<span class="muted" style="font-size:13px">누적</span>';
   return `
-  <div class="top">
-    ${mode === 'month' ? `<div class="monthnav"><button class="iconbtn" data-act="aym" data-v="-1">◀</button><button class="lbl" data-act="pick" data-k="asset">${ymLabel(ym)} ▾</button><button class="iconbtn" data-act="aym" data-v="1">▶</button></div>` : '<h1>자산</h1>'}
-    <button class="iconbtn" data-act="assetmgr" title="관리">✎</button>
-    <button class="iconbtn" data-act="assetedit" title="자산 추가">＋</button>
+  <div class="atop">
+    <div>${lbl}</div>
+    <h1>자산</h1>
+    <div style="text-align:right"><button class="iconbtn" data-act="assetmgr" title="관리">✎</button><button class="iconbtn" data-act="assetedit" title="자산 추가" style="font-size:24px">＋</button></div>
   </div>
-  <div class="wrap">
-    <div class="card">
-      <div class="row between" style="margin-bottom:8px"><span class="muted">${mode === 'month' ? '계좌는 그 달 들어오고 나간 돈 기준' : '지금까지 쌓인 잔액 기준'}</span>
-        <div class="seg"><button class="${mode === 'month' ? 'on' : ''}" data-act="assetmode" data-v="month">월별</button><button class="${mode === 'cum' ? 'on' : ''}" data-act="assetmode" data-v="cum">누적</button></div></div>
-      ${summaryBox(plus, -minus, plus + minus, ['자산', '부채', '합계']).replace('class="v num exp">', 'class="v num exp">-').replace('-0<', '0<')}
-      ${mode === 'cum' ? '<div class="progress-note">옛날 앱에서 가져온 기록은 시작 잔액이 없어서, 자산을 눌러 <b>현재 잔액 맞추기</b>를 한 번씩 해주세요.</div>' : ''}
-    </div>
-    ${h}
+  <div class="asum">${summaryBox(plus, -minus, plus + minus, ['자산', '부채', '합계']).replace('class="v num exp">', 'class="v num exp">-').replace('-0<', '0<')}</div>
+  <div class="aflat">${h}
+    ${mode === 'cum' ? '<div class="progress-note" style="padding:10px 16px">누적 보기: 옛날 앱에서 가져온 기록은 시작 잔액이 없어서, 자산을 눌러 <b>현재 잔액 맞추기</b>를 한 번씩 해주세요.</div>' : ''}
   </div>`;
 }
 
@@ -1151,6 +1146,8 @@ function viewMore() {
       <button class="mi" data-act="export"><span class="ic">📤</span>내보내기 / 백업<span class="arrow">›</span></button>
     </div>
     <div class="card">
+      <div class="row between" style="margin-bottom:10px"><span>자산 탭 계좌 금액</span>
+        <div class="seg"><button class="${(S.cfg.assetMode || 'month') === 'month' ? 'on' : ''}" data-act="assetmode" data-v="month">그 달 기준</button><button class="${S.cfg.assetMode === 'cum' ? 'on' : ''}" data-act="assetmode" data-v="cum">누적 잔액</button></div></div>
       <div class="row between"><span>앱을 열면 처음 보이는 화면</span>
         <select id="starttab" style="width:auto">${TABS.filter(t => t[0] !== 'more').map(([k, , n]) => `<option value="${k}" ${st === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
     </div>
