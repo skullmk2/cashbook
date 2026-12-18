@@ -27,7 +27,7 @@ const MOBILE_BILL = '핸드폰 요금, 휴대폰 요금, 이동통신';
 export const CARD_PRESETS = [
   {
     id: 'samsung2v3',
-    rev: 3, // 2: 피자 건당 2만원 이상, 3: 삼성카드 앱 '카드 서비스 상세' 기준 대상점으로 맞춤
+    rev: 4, // 2: 피자 건당 2만원 이상, 3: 삼성카드 앱 '카드 서비스 상세' 기준 대상점으로 맞춤, 4: 다이소·쏘카 1만원 이상
     name: '삼성카드 2 V3',
     match: ['삼성카드 2', '삼성카드2', '삼성'],
     note: '전월 30만원 이상. 한도는 전월실적 30만/60만/90만원 구간별 2천/4천/6천원. 결제일 할인. 할인끼리 중복 안 됨.',
@@ -71,10 +71,10 @@ export const CARD_PRESETS = [
         keywords: '주유, SK에너지, GS칼텍스, S-OIL, 현대오일뱅크', exKeywords: 'LPG', desc: '모든 주유소 (LPG충전소 제외), 건당 5만원 이상' },
       { name: '피자전문점 2,000원', type: 'fixed', value: 2000, minAmt: 20000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'pizza',
         keywords: '도미노, 미스터피자, 파파존스', desc: '도미노피자, 미스터피자, 파파존스 (오프라인·공식 홈페이지/앱), 건당 2만원 이상' },
-      { name: '생활잡화 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'living',
-        keywords: '다이소', desc: '다이소 (오프라인, 임대매장 제외)' },
-      { name: '카셰어링 2,000원', type: 'fixed', value: 2000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'carshare',
-        keywords: '쏘카', desc: '쏘카' },
+      { name: '생활잡화 2,000원', type: 'fixed', value: 2000, minAmt: 10000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'living',
+        keywords: '다이소', desc: '다이소 (오프라인, 임대매장 제외), 건당 1만원 이상' },
+      { name: '카셰어링 2,000원', type: 'fixed', value: 2000, minAmt: 10000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'carshare',
+        keywords: '쏘카', desc: '쏘카, 건당 1만원 이상' },
       { name: '영화 5,000원', type: 'fixed', value: 5000, maxCount: 1, minAmt: 12000, minPerf: 300000,
         keywords: MOVIE, exKeywords: '포토플레이, 매점, 팝콘', desc: 'CGV, 롯데시네마, 메가박스 티켓 12,000원 이상, 월 1회' },
       { name: '해외 1.5%', type: 'rate', value: 1.5, keywords: '해외결제, 해외' },

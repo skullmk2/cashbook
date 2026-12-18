@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=14';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=14';
+import * as C from './core.js?v=15';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=15';
 
 const { won, esc, pad, rid } = C;
 
