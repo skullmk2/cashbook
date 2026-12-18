@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=4';
+import * as C from './core.js?v=5';
 
 const { won, esc, pad, rid } = C;
 
@@ -1025,6 +1025,7 @@ function viewMore() {
       <button class="mi" data-act="catmgr"><span class="ic">🏷️</span>분류 관리<span class="arrow">›</span></button>
       <button class="mi" data-act="assetmgr"><span class="ic">🏦</span>자산 관리<span class="arrow">›</span></button>
       <button class="mi" data-act="favmgr"><span class="ic">⭐</span>자주 쓰는 내역<span class="arrow">›</span></button>
+      <button class="mi" data-act="replace"><span class="ic">🔁</span>내용 찾아 바꾸기<span class="arrow">›</span></button>
       <button class="mi" data-act="import"><span class="ic">📥</span>가져오기<span class="arrow">›</span></button>
       <button class="mi" data-act="export"><span class="ic">📤</span>내보내기 / 백업<span class="arrow">›</span></button>
     </div>
@@ -1501,6 +1502,95 @@ function openAssetEdit(id) {
   };
 }
 
+// ---------------- 내용 찾아 바꾸기 ----------------
+function cleanText(t) {
+  return t.replace(/#(?=\s|$|#)/g, '').replace(/\(\s*\)/g, '').replace(/[ \t]{2,}/g, ' ').replace(/^[\s,+/]+|[\s,+/]+$/g, '').trim();
+}
+function replaceIn(t, find, to) {
+  if (!t || !t.includes(find)) return t;
+  const out = t.split(find).join(to);
+  return to ? out.replace(/[ \t]{2,}/g, ' ').trim() : cleanText(out);
+}
+function openReplace() {
+  const st = { find: '', to: '', m: true, x: true, skip: new Set() };
+  const matches = () => st.find ? S.all.filter(r => (st.m && r.m && r.m.includes(st.find)) || (st.x && r.x && r.x.includes(st.find))) : [];
+  const hl = t => esc(t).split(esc(st.find)).join(`<mark>${esc(st.find)}</mark>`);
+  const el = openSheet('내용 찾아 바꾸기', () => {
+    const list = matches();
+    const on = list.filter(r => !st.skip.has(r.id)).length;
+    return `<div class="card">
+        <div class="field"><label>찾을 말</label><input id="rf" value="${esc(st.find)}" placeholder="예: 바꿀 이름" autocomplete="off"></div>
+        <div class="field"><label>바꿀 말 (비우면 지우기)</label><input id="rt" value="${esc(st.to)}" placeholder="비우면 지워요" autocomplete="off"></div>
+        <div class="row" style="gap:16px;margin-bottom:6px">
+          <label class="row"><input id="rm" type="checkbox" style="width:auto" ${st.m ? 'checked' : ''}> 내용</label>
+          <label class="row"><input id="rx" type="checkbox" style="width:auto" ${st.x ? 'checked' : ''}> 메모</label>
+        </div>
+        <div class="muted">지우면 남는 빈칸, 빈 #, 빈 괄호도 같이 정리해요. 다른 단어 안에 같은 글자가 있으면 그것도 바뀌니까 아래 목록에서 빼고 싶은 건 체크를 풀어주세요.</div>
+      </div>
+      ${st.find ? `<div class="row between" style="margin:4px 4px 8px"><span class="muted">${list.length.toLocaleString()}건 찾음 · ${on.toLocaleString()}건 바꿈</span>${list.length ? `<span><button class="link" data-act="rp_all">모두 선택</button> · <button class="link" data-act="rp_none">모두 해제</button></span>` : ''}</div>
+      <div class="day">${list.slice(0, 500).map(r => {
+        const after = [st.m ? replaceIn(r.m || '', st.find, st.to) : (r.m || ''), st.x ? replaceIn(r.x || '', st.find, st.to) : (r.x || '')].filter(Boolean).join(' · ');
+        const before = [r.m, r.x].filter(Boolean).join(' · ');
+        const sel = !st.skip.has(r.id);
+        return `<div class="item" data-act="rp_tog" data-id="${r.id}"><span class="cbox ${sel ? 'on' : ''}">${sel ? '✓' : ''}</span><div class="grow"><div class="t1" style="white-space:normal">${hl(before)}</div><div class="t2" style="white-space:normal">→ ${esc(after) || '(빈 내용)'}</div></div><div class="muted" style="font-size:11px;text-align:right">${r.t.slice(2, 10).replace(/-/g, '.')}<br>${won(r.amt)}</div></div>`;
+      }).join('')}${list.length > 500 ? `<div class="item muted">… 나머지 ${list.length - 500}건도 같이 바뀌어요</div>` : ''}</div>
+      ${list.length ? `<button class="btn block" data-act="rp_go" ${on ? '' : 'disabled'}>${on.toLocaleString()}건 ${st.to ? '바꾸기' : '지우기'}</button>` : ''}` : ''}
+      ${S._undo ? `<button class="btn sub block" data-act="rp_undo" style="margin-top:8px">방금 바꾼 것 되돌리기 (${S._undo.count}건)</button>` : ''}`;
+  }, el => bind(el));
+  const redraw = () => { const b = el.querySelector('.sheetbody'); const sc = b.scrollTop; b.innerHTML = el._draw(); b.scrollTop = sc; bind(el); };
+  let tmr;
+  function bind(el) {
+    const f = el.querySelector('#rf'), t = el.querySelector('#rt');
+    const upd = () => { clearTimeout(tmr); tmr = setTimeout(() => { const pos = document.activeElement && document.activeElement.id; st.find = f.value; st.to = t.value; st.skip.clear(); redraw(); if (pos) { const e = el.querySelector('#' + pos); if (e) { e.focus(); e.setSelectionRange(e.value.length, e.value.length); } } }, 350); };
+    f.addEventListener('input', upd); t.addEventListener('input', upd);
+    el.querySelector('#rm').addEventListener('change', e => { st.m = e.target.checked; redraw(); });
+    el.querySelector('#rx').addEventListener('change', e => { st.x = e.target.checked; redraw(); });
+  }
+  el._local = {
+    rp_tog: t => { const id = t.dataset.id; if (st.skip.has(id)) st.skip.delete(id); else st.skip.add(id); redraw(); },
+    rp_all: () => { st.skip.clear(); redraw(); },
+    rp_none: () => { matches().forEach(r => st.skip.add(r.id)); redraw(); },
+    rp_go: async () => {
+      st.find = el.querySelector('#rf').value; st.to = el.querySelector('#rt').value;
+      if (!st.find) return;
+      const ids = new Set(matches().filter(r => !st.skip.has(r.id)).map(r => r.id));
+      if (!ids.size) return;
+      if (!confirm(`'${st.find}'을(를) ${st.to ? `'${st.to}'(으)로 바꿔요` : '지워요'}. ${ids.size.toLocaleString()}건, 진행할까요?`)) return;
+      const changed = new Map(), undo = new Map();
+      for (const [ym, list] of S.months) {
+        if (!list.some(r => ids.has(r.id))) continue;
+        undo.set(ym, list);
+        const nl = list.map(r => {
+          if (!ids.has(r.id)) return r;
+          const n = { ...r };
+          if (st.m && n.m) { n.m = replaceIn(n.m, st.find, st.to); if (!n.m) delete n.m; }
+          if (st.x && n.x) { n.x = replaceIn(n.x, st.find, st.to); if (!n.x) delete n.x; }
+          return n;
+        });
+        changed.set(ym, nl); S.months.set(ym, nl);
+      }
+      for (const fv of S.cfg.favorites || []) if (fv.m && fv.m.includes(st.find)) fv.m = replaceIn(fv.m, st.find, st.to);
+      rebuild(); render();
+      await writeMonthsBulk(changed);
+      await saveCfg();
+      S._undo = { months: undo, count: ids.size };
+      const msg = `${ids.size.toLocaleString()}건 ${st.to ? '바꿨어요' : '지웠어요'}`;
+      st.find = ''; st.to = ''; st.skip.clear();
+      redraw();
+      toast(msg);
+    },
+    rp_undo: async () => {
+      if (!S._undo) return;
+      if (!confirm('방금 바꾼 기록을 원래대로 돌릴까요?')) return;
+      for (const [ym, l] of S._undo.months) S.months.set(ym, l);
+      await writeMonthsBulk(S._undo.months);
+      S._undo = null;
+      rebuild(); render(); redraw();
+      toast('되돌렸어요');
+    },
+  };
+}
+
 // ---------------- 자주 쓰는 내역 ----------------
 function openFavMgr() {
   const el = openSheet('자주 쓰는 내역', () => {
@@ -1838,6 +1928,7 @@ document.addEventListener('click', async e => {
     case 'budedit': openBudgetEdit(t.dataset.id); break;
     case 'catmgr': openCatMgr(); break;
     case 'favmgr': openFavMgr(); break;
+    case 'replace': openReplace(); break;
     case 'import': openImport(); break;
     case 'export': openExport(); break;
     case 'exjson': exportJSON(); break;

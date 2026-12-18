@@ -236,3 +236,5 @@ table.preview td, table.preview th { border-bottom: 1px solid var(--line); paddi
 /* 필터 체크 */
 .cbox { width: 22px; height: 22px; border-radius: 6px; border: 1.5px solid var(--line); display: inline-flex; align-items: center; justify-content: center; font-size: 13px; flex: none; }
 .cbox.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+mark { background: #ffe58a; color: inherit; border-radius: 3px; padding: 0 1px; }
