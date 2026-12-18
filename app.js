@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=15';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=15';
+import * as C from './core.js?v=16';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=16';
 
 const { won, esc, pad, rid } = C;
 
@@ -1403,7 +1403,7 @@ function openEntry(tx, preset = {}) {
     t: preset.t || `${S.listMode === 'cal' && S.selDay ? S.selDay : C.todayStr()} ${C.nowTime()}`, src: 'app',
   };
   f.amt = f.amt === '' || f.amt == null ? '' : String(f.amt);
-  const touched = { c: !!preset.c || editing, a: !!preset.a || editing };
+  const touched = { c: !!preset.c || editing, a: !!preset.a || editing, ben: !!(tx && tx.ben) };
   const rep = { mode: null, n: 3, cycle: 'month' }; // 반복/할부
   let panel = null; // 'amt' | 'cat' | 'asset' | 'to' | 'date' | 'tag' | 'rep' | null
   let showX = !!f.x;
@@ -1462,6 +1462,50 @@ function openEntry(tx, preset = {}) {
     }
     return '';
   };
+  const benCard = () => {
+    if (f.k !== 'e') return null;
+    const a = S.amap.get(f.a);
+    if (!a || !['credit', 'check'].includes(a.type)) return null;
+    const cs = a.card || {};
+    const bens = (cs.benefits || []).filter(b => C.benefitOn(b, cs) && b.type !== 'monthly');
+    return bens.length ? a : null;
+  };
+  const benHtml = () => {
+    const a = benCard();
+    if (!a) return '';
+    const cs = a.card || {};
+    const st = C.benefitStatus(S.all, a, f.t.slice(0, 10), editing ? tx.id : null);
+    const amt = C.evalAmount(f.amt);
+    const guess = C.guessBenefit(a, { m: f.m, x: f.x, c: f.c });
+    const sel = touched.ben ? (f.ben || null) : guess;
+    const base = st.rows.find(r => r.b.base);
+    const rows = st.rows.filter(r => !r.b.base && r.b.type !== 'monthly');
+    const left = r => {
+      if (!r.active) return '실적 미달';
+      if (r.maxCount) { const used = r.items.filter(i => i.v > 0).length; return used >= r.maxCount ? '다 씀' : `${r.maxCount - used}회 남음`; }
+      if (r.cap) return r.amt >= r.cap ? '다 씀' : `${won(r.cap - r.amt)} 남음`;
+      return '한도 없음';
+    };
+    const expect = r => {
+      if (!r || !r.active || !Number.isFinite(amt) || amt <= 0) return 0;
+      if (Number(r.b.minAmt) > 0 && amt < Number(r.b.minAmt)) return 0;
+      if (r.b.type === 'fixed') { if (r.maxCount && r.items.filter(i => i.v > 0).length >= r.maxCount) return 0; return Math.min(Number(r.b.value) || 0, amt); }
+      let v = Math.floor(amt * (Number(r.b.value) || 0) / 100);
+      if (r.cap) v = Math.max(0, Math.min(v, r.cap - r.amt));
+      return v;
+    };
+    const chip = (name, label, sub, dim) => `<button class="chip benchip ${sel === name || (!sel && name === '-' && touched.ben) ? 'on' : ''}" style="${dim ? 'opacity:.5' : ''}" data-act="e_ben" data-v="${esc(name)}">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
+    const selRow = rows.find(r => r.b.name === sel) || (sel === '-' || !sel ? base : null);
+    const ex = expect(selRow);
+    const kindWord = selRow && selRow.kind === 'point' ? '적립' : '할인';
+    let note = '';
+    if (selRow && Number(selRow.b.minAmt) > 0 && Number.isFinite(amt) && amt > 0 && amt < Number(selRow.b.minAmt)) note = `${won(selRow.b.minAmt)}원 이상 결제만 ${kindWord}돼요`;
+    else if (selRow && ex > 0) note = `이번 ${kindWord} 예상 ${won(ex)}원`;
+    else if (selRow && !selRow.active) note = `지난 실적 ${won(st.prevPerf)}원이라 이번 기간엔 ${kindWord}이 없어요`;
+    return `<div class="erow" style="display:block;padding-top:10px;padding-bottom:10px"><div class="row between"><span class="elabel">혜택</span><span class="muted" style="font-size:12px">${touched.ben ? '직접 고름' : sel ? '내용 보고 자동으로 고름' : '골라주세요'}</span></div>
+      <div class="chips" style="margin-top:8px">${rows.map(r => chip(r.b.name, r.b.name, left(r), !r.active || left(r) === '다 씀')).join('')}${chip('-', base ? base.b.name : '혜택 없음', base ? left(base) : '', false)}</div>
+      ${note ? `<div class="muted" style="margin-top:6px">${esc(note)}</div>` : ''}</div>`;
+  };
   const line = (key, label, valueHtml, act, extra = '') => `<div class="erow ${panel === key ? 'on' : ''}" data-act="${act}" style="${panel === key ? `--ac:${accent()}` : ''}"><span class="elabel">${label}</span><span class="eval">${valueHtml}</span>${extra}</div>`;
   const draw = () => {
     const tagChips = (f.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join(' ');
@@ -1477,6 +1521,7 @@ function openEntry(tx, preset = {}) {
       ${isTr() ? line('to', '입금', f.to ? esc(assetName(f.to)) : '<span class="ph">선택</span>', 'e_open_to') : ''}
       <div class="erow"><span class="elabel">내용</span><input id="e_memo" class="einput" list="memolist" value="${esc(f.m || '')}" autocomplete="off" placeholder=""><button class="iconbtn" data-act="e_togx" title="메모">${showX ? '🗒' : '❕'}</button></div>
       ${showX ? `<div class="erow"><span class="elabel">메모</span><input id="e_x" class="einput" value="${esc(f.x || '')}" placeholder="추가로 적어둘 것"></div>` : ''}
+      <div id="e_benbox">${benHtml()}</div>
     </div>
     <div class="row" style="gap:8px;margin:12px 0;flex-wrap:wrap"><button class="chip ghost" data-act="e_open_tag">+ 태그</button>${tagChips}</div>
     ${panel ? '' : `
@@ -1502,6 +1547,7 @@ function openEntry(tx, preset = {}) {
     const m = el.querySelector('#e_memo');
     if (!m) return;
     m.addEventListener('focus', () => { if (panel) { readText(); panel = null; redraw(true); } });
+    m.addEventListener('input', () => { if (touched.ben) return; f.m = m.value.trim(); const box = el.querySelector('#e_benbox'); if (box) box.innerHTML = benHtml(); });
     m.addEventListener('change', e => {
       const hit = S.memoIdx.get(e.target.value.trim());
       if (!hit) return;
@@ -1563,13 +1609,14 @@ function openEntry(tx, preset = {}) {
     if (f.m) rec.m = f.m;
     if (f.tags && f.tags.length) rec.tags = f.tags;
     if (f.x) rec.x = f.x;
+    if (touched.ben && f.ben && benCard()) rec.ben = f.ben;
     S.lastAsset = f.a;
     const recs = buildRecords(rec);
     if (!keepGoing) closeSheet();
     if (recs.length > 1) await addRecords(recs, null);
     else { await saveTx(rec, editing ? tx : null); toast(editing ? '수정했어요' : '저장했어요'); }
     if (keepGoing) {
-      f.id = rid(); f.amt = ''; f.m = ''; f.x = ''; f.tags = []; touched.c = false; rep.mode = null;
+      f.id = rid(); f.amt = ''; f.m = ''; f.x = ''; f.tags = []; touched.c = false; touched.ben = false; f.ben = null; rep.mode = null;
       panel = 'amt'; redraw();
     }
   };
@@ -1578,6 +1625,13 @@ function openEntry(tx, preset = {}) {
     e_open_date: () => open('date'), e_open_amt: () => open('amt'), e_open_cat: () => open('cat'),
     e_open_asset: () => open('asset'), e_open_to: () => open('to'), e_open_tag: () => open('tag'), e_open_rep: () => open('rep'),
     e_close: () => { readText(); panel = null; redraw(); },
+    e_ben: t => {
+      readText();
+      const v = t.dataset.v;
+      if (touched.ben && f.ben === v) { touched.ben = false; f.ben = null; } // 다시 누르면 자동으로
+      else { touched.ben = true; f.ben = v; }
+      const box = el.querySelector('#e_benbox'); if (box) box.innerHTML = benHtml();
+    },
     e_day: t => { readText(); f.t = t.dataset.v + (f.t.length > 10 ? f.t.slice(10) : ''); redraw(); },
     e_key: t => {
       const k = t.dataset.v;
@@ -1589,9 +1643,10 @@ function openEntry(tx, preset = {}) {
       else if ('+-×÷'.includes(k)) { if (f.amt === '' && k !== '-') return; f.amt = f.amt.replace(/[+\-×÷*/]$/, '') + (k === '×' ? '*' : k === '÷' ? '/' : k); if (f.amt === '') f.amt = '-'; }
       else f.amt = (f.amt === '0' ? '' : f.amt) + k;
       const ev = el.querySelector('.erow.on .eval'); if (ev) ev.innerHTML = amtDisp() || '<span class="ph">0</span>';
+      const bb = el.querySelector('#e_benbox'); if (bb) bb.innerHTML = benHtml();
     },
     e_cat: t => { f.c = t.dataset.v; touched.c = true; next(); },
-    e_asset: t => { f.a = t.dataset.v; touched.a = true; next(); },
+    e_asset: t => { if (f.a !== t.dataset.v) { touched.ben = false; f.ben = null; } f.a = t.dataset.v; touched.a = true; next(); },
     e_to: t => { f.to = t.dataset.v; next(); },
     e_tag: t => { const v = t.dataset.v; f.tags = (f.tags || []).includes(v) ? f.tags.filter(x => x !== v) : [...(f.tags || []), v]; redraw(); },
     e_newtag: () => { const v = (prompt('태그 이름') || '').trim(); if (v && !(f.tags || []).includes(v)) f.tags = [...(f.tags || []), v]; redraw(); },

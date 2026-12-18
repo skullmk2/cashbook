@@ -183,7 +183,8 @@ export function calcBenefits(list, card, period, prevPerf) {
     } else {
       for (const r of pool) {
         if (Number(b.minAmt) > 0 && r.amt < Number(b.minAmt)) continue;
-        if (!benefitMatches(b, r)) continue;
+        // 입력할 때 혜택을 직접 고른 기록은 그걸 따름 ('-' = 혜택 없음)
+        if (r.ben ? r.ben !== b.name : !benefitMatches(b, r)) continue;
         claimed.add(r.id);
         if (!active) { count++; continue; }
         if (maxCount && count >= maxCount) { count++; items.push({ r, v: 0 }); continue; }
@@ -209,6 +210,26 @@ export function calcBenefits(list, card, period, prevPerf) {
     if (point > tc) { point = tc; capped = true; }
   }
   return { total, point, perk, rows, capped };
+}
+
+// 입력 화면용: 내용·분류로 맞는 혜택 이름 추측
+export function guessBenefit(card, r) {
+  const cs = card.card || {};
+  for (const b of cs.benefits || []) {
+    if (b.base || b.type === 'monthly' || !benefitOn(b, cs)) continue;
+    if (!(b.cats || []).length && !String(b.keywords || '').trim()) continue;
+    if (benefitMatches(b, r)) return b.name;
+  }
+  return null;
+}
+// 입력 화면용: 그 날짜가 속한 기간의 혜택 사용 현황 (수정 중인 기록은 빼고)
+export function benefitStatus(list, card, date, excludeId) {
+  const cs = card.card || {};
+  const sd = cs.perfStartDay || 1;
+  const per = periodOf(date, sd);
+  const prevPerf = cardPerformance(list, card.id, prevPeriod(per, sd)).total;
+  const res = calcBenefits(excludeId ? list.filter(r => r.id !== excludeId) : list, card, per, prevPerf);
+  return { per, prevPerf, rows: res.rows };
 }
 
 export function nextPayDate(payDay, from = todayStr()) {

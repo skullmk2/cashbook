@@ -317,3 +317,6 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .agroup .item .t1 { font-size: 15px; }
 .agroup .item .num { font-size: 15px; }
 .agroup .gcol { min-width: 112px; }
+.chip.benchip { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.25; text-align: left; }
+.chip.benchip small { font-size: 11px; color: var(--sub); margin-top: 1px; }
+.chip.benchip.on small { color: inherit; opacity: .85; }
