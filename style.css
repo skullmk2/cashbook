@@ -59,7 +59,8 @@ body.withqbar #app { padding-bottom: calc(var(--tabh) + 84px + env(safe-area-ins
 }
 .top h1 { font-size: 20px; margin: 0; flex: 1; font-weight: 700; }
 .monthnav { display: flex; align-items: center; gap: 4px; flex: 1; }
-.monthnav .lbl { font-size: 19px; font-weight: 700; min-width: 120px; text-align: center; }
+.monthnav .lbl { font-size: 19px; font-weight: 700; min-width: 120px; text-align: center; padding: 4px 6px; border-radius: 10px; }
+.monthnav button.lbl:active { background: var(--line); }
 .iconbtn { width: 36px; height: 36px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 18px; color: var(--sub); }
 .iconbtn:active { background: var(--line); }
 .wrap { padding: 0 12px; }
@@ -238,3 +239,12 @@ table.preview td, table.preview th { border-bottom: 1px solid var(--line); paddi
 .cbox.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
 mark { background: #ffe58a; color: inherit; border-radius: 3px; padding: 0 1px; }
+
+.pgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.pcell { padding: 14px 0; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 16px; font-weight: 600; }
+.pcell.sm { padding: 9px 0; font-size: 13px; font-weight: 500; }
+.pcell.dim { color: var(--sub); font-weight: 400; }
+.pcell.now { border-color: var(--accent); }
+.pcell.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pcell.on2 { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.iconbtn:disabled { opacity: .3; }

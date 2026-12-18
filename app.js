@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=5';
+import * as C from './core.js?v=6';
 
 const { won, esc, pad, rid } = C;
 
@@ -342,8 +342,8 @@ function viewList() {
   else if (mode === 'sum') body = summaryPage(list, from, to, ex);
   else body = dayBlocks(list, ex);
   const nav = yearMode
-    ? `<button class="iconbtn" data-act="yr" data-v="-1">◀</button><div class="lbl">${y}년</div><button class="iconbtn" data-act="yr" data-v="1">▶</button>`
-    : `<button class="iconbtn" data-act="ym" data-v="-1">◀</button><div class="lbl">${ymLabel(S.ym)}</div><button class="iconbtn" data-act="ym" data-v="1">▶</button>`;
+    ? `<button class="iconbtn" data-act="yr" data-v="-1">◀</button><button class="lbl" data-act="pick" data-k="list" data-y="1">${y}년 ▾</button><button class="iconbtn" data-act="yr" data-v="1">▶</button>`
+    : `<button class="iconbtn" data-act="ym" data-v="-1">◀</button><button class="lbl" data-act="pick" data-k="list">${ymLabel(S.ym)} ▾</button><button class="iconbtn" data-act="ym" data-v="1">▶</button>`;
   return `
   <div class="top">
     <div class="monthnav">${nav}</div>
@@ -456,7 +456,7 @@ function viewStats() {
   else if (S.statTab === 'memo') body = memoPanel(R, kind, ex);
   else body = statPanel(R, kind, ex);
   return `
-  <div class="top"><div class="monthnav"><button class="iconbtn" data-act="statnav" data-v="-1">◀</button><div class="lbl">${R.label}</div><button class="iconbtn" data-act="statnav" data-v="1">▶</button></div>
+  <div class="top"><div class="monthnav"><button class="iconbtn" data-act="statnav" data-v="-1">◀</button><button class="lbl" data-act="pick" data-k="stat" ${S.statMode === 'year' ? 'data-y="1"' : ''}>${R.label} ▾</button><button class="iconbtn" data-act="statnav" data-v="1">▶</button></div>
     <div class="seg"><button class="${S.statMode === 'month' ? 'on' : ''}" data-act="statmode" data-v="month">월</button><button class="${S.statMode === 'year' ? 'on' : ''}" data-act="statmode" data-v="year">연</button></div>
   </div>
   <div class="wrap">
@@ -774,7 +774,7 @@ function viewAssets() {
   }
   return `
   <div class="top">
-    ${mode === 'month' ? `<div class="monthnav"><button class="iconbtn" data-act="aym" data-v="-1">◀</button><div class="lbl">${ymLabel(ym)}</div><button class="iconbtn" data-act="aym" data-v="1">▶</button></div>` : '<h1>자산</h1>'}
+    ${mode === 'month' ? `<div class="monthnav"><button class="iconbtn" data-act="aym" data-v="-1">◀</button><button class="lbl" data-act="pick" data-k="asset">${ymLabel(ym)} ▾</button><button class="iconbtn" data-act="aym" data-v="1">▶</button></div>` : '<h1>자산</h1>'}
     <button class="iconbtn" data-act="assetmgr" title="관리">✎</button>
     <button class="iconbtn" data-act="assetedit" title="자산 추가">＋</button>
   </div>
@@ -1591,6 +1591,43 @@ function openReplace() {
   };
 }
 
+// ---------------- 날짜 고르기 ----------------
+function openPicker(k, yearOnly) {
+  const cur = k === 'list' ? S.ym : k === 'stat' ? (yearOnly ? `${S.statYear}-01` : S.statYm) : (S.assetYm || C.todayStr().slice(0, 7));
+  const nowYm = C.todayStr().slice(0, 7);
+  const firstY = S.all.length ? +S.all[S.all.length - 1].t.slice(0, 4) : +nowYm.slice(0, 4);
+  const lastY = Math.max(+nowYm.slice(0, 4), S.all.length ? +S.all[0].t.slice(0, 4) : 0);
+  let py = +cur.slice(0, 4);
+  const has = new Set(S.months.keys());
+  const apply = ym => {
+    if (k === 'list') S.ym = yearOnly ? `${ym.slice(0, 4)}${S.ym.slice(4)}` : ym;
+    else if (k === 'stat') { if (yearOnly) S.statYear = ym.slice(0, 4); else S.statYm = ym; }
+    else S.assetYm = ym;
+    S.selDay = null;
+    closeSheet(); window.scrollTo(0, 0); render();
+  };
+  const el = openSheet(yearOnly ? '연도 고르기' : '날짜 고르기', () => {
+    if (yearOnly) {
+      const ys = []; for (let y = lastY; y >= firstY; y--) ys.push(y);
+      return `<div class="pgrid">${ys.map(y => `<button class="pcell ${y === py ? 'on' : ''}" data-act="pk" data-v="${y}-01">${y}년</button>`).join('')}</div>
+        <button class="btn sub block" data-act="pk" data-v="${nowYm}" style="margin-top:12px">올해로</button>`;
+    }
+    return `<div class="row between" style="margin-bottom:12px">
+        <button class="iconbtn" data-act="pky" data-v="-1" ${py <= firstY ? 'disabled' : ''}>◀</button>
+        <div style="font-size:20px;font-weight:700">${py}년</div>
+        <button class="iconbtn" data-act="pky" data-v="1" ${py >= lastY ? 'disabled' : ''}>▶</button></div>
+      <div class="pgrid">${Array.from({ length: 12 }, (_, i) => { const ym = `${py}-${pad(i + 1)}`; return `<button class="pcell ${ym === cur ? 'on' : ''} ${has.has(ym) ? '' : 'dim'} ${ym === nowYm ? 'now' : ''}" data-act="pk" data-v="${ym}">${i + 1}월</button>`; }).join('')}</div>
+      <div class="pgrid" style="grid-template-columns:repeat(4,1fr);margin-top:12px">${Array.from({ length: lastY - firstY + 1 }, (_, i) => lastY - i).map(y => `<button class="pcell sm ${y === py ? 'on2' : ''}" data-act="pkyy" data-v="${y}">${y}</button>`).join('')}</div>
+      <button class="btn sub block" data-act="pk" data-v="${nowYm}" style="margin-top:12px">이번 달로</button>`;
+  });
+  const redraw = () => { el.querySelector('.sheetbody').innerHTML = el._draw(); };
+  el._local = {
+    pk: t => apply(t.dataset.v),
+    pky: t => { py = Math.max(firstY, Math.min(lastY, py + +t.dataset.v)); redraw(); },
+    pkyy: t => { py = +t.dataset.v; redraw(); },
+  };
+}
+
 // ---------------- 자주 쓰는 내역 ----------------
 function openFavMgr() {
   const el = openSheet('자주 쓰는 내역', () => {
@@ -1929,6 +1966,7 @@ document.addEventListener('click', async e => {
     case 'catmgr': openCatMgr(); break;
     case 'favmgr': openFavMgr(); break;
     case 'replace': openReplace(); break;
+    case 'pick': openPicker(t.dataset.k, !!t.dataset.y); break;
     case 'import': openImport(); break;
     case 'export': openExport(); break;
     case 'exjson': exportJSON(); break;
