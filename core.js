@@ -1,0 +1,317 @@
+// 가계부 핵심 계산 (화면·서버와 무관한 순수 함수)
+
+export const KIND = { e: '지출', i: '수입', t: '이체', adj: '잔액조정' };
+export const ASSET_TYPES = [
+  ['cash', '현금'], ['bank', '은행'], ['pay', '페이'], ['check', '체크카드'],
+  ['credit', '신용카드'], ['invest', '투자'], ['loan', '대출'], ['etc', '기타'],
+];
+export const typeName = t => (ASSET_TYPES.find(x => x[0] === t) || [0, '기타'])[1];
+
+export const DEFAULT_CATEGORIES = {
+  expense: ['식비', '카페/간식', '마트/편의점', '교통/차량', '생활용품', '쇼핑', '문화생활', '의료', '통신비', '주거/관리비', '경조사/회비', '보험료', '정기결제', '기타'],
+  income: ['월급', '상여', '용돈', '이자', '캐시백', '기타'],
+};
+
+export const pad = n => String(n).padStart(2, '0');
+export const won = n => {
+  const v = Math.round(Number(n) || 0);
+  return (v < 0 ? '-' : '') + Math.abs(v).toLocaleString('ko-KR');
+};
+export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const rid = (n = 10) => {
+  const a = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let s = '';
+  const buf = (globalThis.crypto && crypto.getRandomValues) ? crypto.getRandomValues(new Uint8Array(n)) : null;
+  for (let i = 0; i < n; i++) s += a[buf ? buf[i] % 36 : Math.floor(Math.random() * 36)];
+  return s;
+};
+
+export const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const todayStr = () => ymd(new Date());
+export const nowTime = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+export const parseDate = s => { const [y, m, d] = s.slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
+export const addMonths = (ym, n) => {
+  let [y, m] = ym.split('-').map(Number);
+  m += n;
+  while (m > 12) { m -= 12; y++; }
+  while (m < 1) { m += 12; y--; }
+  return `${y}-${pad(m)}`;
+};
+export const daysIn = (y, m) => new Date(y, m, 0).getDate();
+export const DOW = ['일', '월', '화', '수', '목', '금', '토'];
+
+// 금액 입력: 1,000+2000*3 같은 계산식 허용
+export function evalAmount(str) {
+  if (str == null) return NaN;
+  let s = String(str).replace(/,/g, '').replace(/×/g, '*').replace(/÷/g, '/').replace(/\s/g, '');
+  if (s === '') return NaN;
+  if (!/^[-+*/.\d()]+$/.test(s)) return NaN;
+  s = s.replace(/[-+*/.]+$/, '');
+  try {
+    // eslint-disable-next-line no-new-func
+    const v = Function(`"use strict";return (${s})`)();
+    return Number.isFinite(v) ? Math.round(v) : NaN;
+  } catch { return NaN; }
+}
+
+// ---------- 집계 ----------
+export function isCounted(r, exclude) {
+  return (r.k === 'e' || r.k === 'i') && !(exclude && exclude.includes(r.c));
+}
+
+export function sumPeriod(list, from, to, exclude) {
+  let inc = 0, exp = 0;
+  for (const r of list) {
+    const d = r.t.slice(0, 10);
+    if (d < from || d > to) continue;
+    if (!isCounted(r, exclude)) continue;
+    if (r.k === 'e') exp += r.amt; else inc += r.amt;
+  }
+  return { inc, exp, net: inc - exp };
+}
+
+export function byCategory(list, from, to, kind, exclude) {
+  const m = new Map();
+  let total = 0;
+  for (const r of list) {
+    if (r.k !== kind) continue;
+    const d = r.t.slice(0, 10);
+    if (d < from || d > to) continue;
+    if (!isCounted(r, exclude)) continue;
+    const c = r.c || '미분류';
+    m.set(c, (m.get(c) || 0) + r.amt);
+    total += r.amt;
+  }
+  return { total, rows: [...m.entries()].sort((a, b) => b[1] - a[1]) };
+}
+
+// 자산 잔액. 연결계좌가 있는 체크카드의 지출·수입은 연결계좌에서 빠짐
+export function computeBalances(list, assets) {
+  const amap = new Map(assets.map(a => [a.id, a]));
+  const target = id => {
+    const a = amap.get(id);
+    return a && a.type === 'check' && a.linked && amap.has(a.linked) ? a.linked : id;
+  };
+  const bal = new Map(assets.map(a => [a.id, 0]));
+  const add = (id, v) => bal.set(id, (bal.get(id) || 0) + v);
+  for (const r of list) {
+    if (r.k === 'e') add(target(r.a), -r.amt);
+    else if (r.k === 'i') add(target(r.a), r.amt);
+    else if (r.k === 't') { add(target(r.a), -r.amt); if (r.to) add(target(r.to), r.amt); }
+    else if (r.k === 'adj') add(r.a, r.amt);
+  }
+  return bal;
+}
+
+// ---------- 카드 실적 ----------
+// startDay=1 이면 매월 1일~말일. 그 외엔 이번 달 startDay일 ~ 다음 달 (startDay-1)일
+export function periodOf(dateStr, startDay = 1) {
+  const d = parseDate(dateStr);
+  let y = d.getFullYear(), m = d.getMonth() + 1;
+  const sd = Math.max(1, Math.min(28, Number(startDay) || 1));
+  if (sd === 1) return [`${y}-${pad(m)}-01`, `${y}-${pad(m)}-${pad(daysIn(y, m))}`];
+  if (d.getDate() < sd) { m--; if (m < 1) { m = 12; y--; } }
+  const start = `${y}-${pad(m)}-${pad(sd)}`;
+  let ny = y, nm = m + 1; if (nm > 12) { nm = 1; ny++; }
+  const end = `${ny}-${pad(nm)}-${pad(sd - 1)}`;
+  return [start, end];
+}
+export function prevPeriod(period, startDay = 1) {
+  const d = parseDate(period[0]);
+  d.setDate(d.getDate() - 1);
+  return periodOf(ymd(d), startDay);
+}
+
+export function cardPerformance(list, cardId, period) {
+  let s = 0;
+  const items = [];
+  for (const r of list) {
+    if (r.k !== 'e' || r.a !== cardId) continue;
+    const d = r.t.slice(0, 10);
+    if (d < period[0] || d > period[1]) continue;
+    if (r.tags && r.tags.includes('실적제외')) continue;
+    s += r.amt;
+    items.push(r);
+  }
+  return { total: s, items };
+}
+
+export function benefitMatches(b, r) {
+  const cats = b.cats || [];
+  const kws = String(b.keywords || '').split(',').map(x => x.trim()).filter(Boolean);
+  if (!cats.length && !kws.length) return true;
+  if (cats.includes(r.c)) return true;
+  const memo = (r.m || '') + ' ' + (r.x || '');
+  return kws.some(k => memo.includes(k));
+}
+
+export function calcBenefits(list, card, period, prevPerf) {
+  const cs = card.card || {};
+  const res = [];
+  let total = 0;
+  for (const b of cs.benefits || []) {
+    const active = !(Number(b.minPerf) > 0) || prevPerf >= Number(b.minPerf);
+    let amt = 0, count = 0;
+    if (active) {
+      for (const r of list) {
+        if (r.k !== 'e' || r.a !== card.id || r.amt <= 0) continue;
+        const d = r.t.slice(0, 10);
+        if (d < period[0] || d > period[1]) continue;
+        if (!benefitMatches(b, r)) continue;
+        count++;
+        if (b.type === 'fixed') amt += Number(b.value) || 0;
+        else amt += Math.floor(r.amt * (Number(b.value) || 0) / 100);
+      }
+      if (Number(b.cap) > 0) amt = Math.min(amt, Number(b.cap));
+    }
+    total += amt;
+    res.push({ b, active, amt, count });
+  }
+  return { total, rows: res };
+}
+
+export function nextPayDate(payDay, from = todayStr()) {
+  const pd = Number(payDay);
+  if (!pd) return null;
+  const d = parseDate(from);
+  let y = d.getFullYear(), m = d.getMonth() + 1;
+  const make = (yy, mm) => `${yy}-${pad(mm)}-${pad(Math.min(pd, daysIn(yy, mm)))}`;
+  let s = make(y, m);
+  if (s < from) { m++; if (m > 12) { m = 1; y++; } s = make(y, m); }
+  return s;
+}
+
+// ---------- 날짜 문자열 해석 (엑셀 가져오기용) ----------
+export function excelSerialToStr(serial) {
+  // 1900 날짜 체계 (Excel), 1899-12-30 기준
+  const ms = Math.round((serial - 25569) * 86400 * 1000);
+  const d = new Date(ms);
+  const y = d.getUTCFullYear(), mo = d.getUTCMonth() + 1, da = d.getUTCDate();
+  const hh = d.getUTCHours(), mi = d.getUTCMinutes();
+  const date = `${y}-${pad(mo)}-${pad(da)}`;
+  const hasTime = Math.abs(serial % 1) > 1e-7;
+  return hasTime ? `${date} ${pad(hh)}:${pad(mi)}` : date;
+}
+export function parseDateCell(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') return v > 20000 && v < 80000 ? excelSerialToStr(v) : null;
+  if (v instanceof Date) return `${ymd(v)} ${pad(v.getHours())}:${pad(v.getMinutes())}`;
+  const s = String(v).trim();
+  let m = s.match(/(\d{4})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/);
+  let y, mo, d;
+  if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else {
+    m = s.match(/^(\d{2})[.\-/](\d{1,2})[.\-/](\d{1,2})/);
+    if (m) { y = 2000 + +m[1]; mo = +m[2]; d = +m[3]; }
+    else {
+      m = s.match(/^(\d{4})(\d{2})(\d{2})/);
+      if (!m) return null;
+      y = +m[1]; mo = +m[2]; d = +m[3];
+    }
+  }
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const tm = s.slice(m.index + m[0].length).match(/(\d{1,2}):(\d{2})/);
+  const date = `${y}-${pad(mo)}-${pad(d)}`;
+  return tm ? `${date} ${pad(+tm[1])}:${tm[2]}` : date;
+}
+export function parseAmountCell(v) {
+  if (v == null || v === '') return NaN;
+  if (typeof v === 'number') return Math.round(v);
+  const s = String(v).replace(/[,원\s]/g, '');
+  const neg = /^\(.*\)$/.test(s) || s.startsWith('-');
+  const n = parseFloat(s.replace(/[^\d.]/g, ''));
+  return Number.isFinite(n) ? Math.round(neg ? -n : n) : NaN;
+}
+
+// ---------- 편한가계부 엑셀 → 거래 ----------
+// rows: 첫 줄이 머리글인 2차원 배열
+export function parsePyeonRows(rows) {
+  const head = rows[0].map(x => String(x ?? '').trim());
+  const col = name => head.indexOf(name);
+  const ci = { t: col('기간'), a: col('자산'), c: col('분류'), sc: col('소분류'), m: col('내용'), amt: col('KRW'), k: col('수입/지출'), tag: col('태그'), x: col('추가입력') };
+  if (ci.t < 0 || ci.a < 0 || ci.amt < 0 || ci.k < 0) throw new Error('편한가계부 엑셀 형식이 아니에요 (기간·자산·KRW·수입/지출 열이 필요해요)');
+  const out = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r.length === 0) continue;
+    const t = parseDateCell(r[ci.t]);
+    const amt = parseAmountCell(r[ci.amt]);
+    const g = String(r[ci.k] ?? '').trim();
+    if (!t || !Number.isFinite(amt) || !g) continue;
+    if (g === '이체입금') continue;
+    const asset = String(r[ci.a] ?? '').trim();
+    const cat = String(r[ci.c] ?? '').trim();
+    const sub = ci.sc >= 0 ? String(r[ci.sc] ?? '').trim() : '';
+    const memo = String(r[ci.m] ?? '').trim();
+    const tags = ci.tag >= 0 && r[ci.tag] ? String(r[ci.tag]).split(',').map(x => x.trim()).filter(Boolean) : null;
+    const x = ci.x >= 0 && r[ci.x] != null && String(r[ci.x]).trim() ? String(r[ci.x]).trim() : null;
+    const o = { t: t.length === 10 ? `${t} 00:00` : t, amt, assetName: asset, m: memo };
+    if (g === '이체출금') { o.k = 't'; o.toName = cat; }
+    else if (g === '지출') { o.k = 'e'; o.c = cat || '기타'; }
+    else if (g === '수입') { o.k = 'i'; o.c = cat || '기타'; }
+    else continue;
+    if (sub && o.k !== 't') o.m = memo ? memo : sub;
+    if (tags && tags.length) o.tags = tags;
+    if (x) o.x = x;
+    out.push(o);
+  }
+  return out;
+}
+
+export function guessAssetType(name) {
+  if (/체크/.test(name)) return 'check';
+  if (/카드|card/i.test(name)) return 'credit';
+  if (/은행|뱅크|bank|통장/i.test(name)) return 'bank';
+  if (/현금|지갑/.test(name)) return 'cash';
+  if (/페이|pay/i.test(name)) return 'pay';
+  if (/증권|투자|주식/.test(name)) return 'invest';
+  if (/대출|마이너스/.test(name)) return 'loan';
+  return 'etc';
+}
+
+// 같은 거래가 이미 있는지 (분 단위 시각·금액·자산·종류)
+export function dupKey(r) {
+  return [r.t.slice(0, 16), r.k, r.amt, r.a, r.to || ''].join('|');
+}
+export function dupKeyDay(r) {
+  return [r.t.slice(0, 10), r.k, r.amt, r.a].join('|');
+}
+
+// 월별 문서로 나누기
+export function groupByMonth(list) {
+  const m = new Map();
+  for (const r of list) {
+    const k = r.t.slice(0, 7);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(r);
+  }
+  return m;
+}
+
+// 메모 → 최근 분류/자산 추천
+export function buildMemoIndex(listDesc) {
+  const m = new Map();
+  for (const r of listDesc) {
+    if (!r.m || r.k === 'adj') continue;
+    const key = r.m.trim();
+    if (!m.has(key)) m.set(key, { k: r.k, c: r.c, a: r.a, to: r.to });
+  }
+  return m;
+}
+
+export function toCSV(list, assetName) {
+  const q = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const lines = [['일시', '구분', '금액', '자산', '받는자산', '분류', '내용', '태그', '메모'].map(q).join(',')];
+  for (const r of list) {
+    lines.push([r.t, KIND[r.k], r.amt, assetName(r.a), r.to ? assetName(r.to) : '', r.c || '', r.m || '', (r.tags || []).join(' '), r.x || ''].map(q).join(','));
+  }
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+// 분류 색 (이름 기반 고정 색)
+export function catColor(name) {
+  let h = 0;
+  for (const ch of String(name || '')) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+  const hues = [8, 28, 45, 95, 150, 175, 200, 220, 245, 270, 300, 330];
+  return `hsl(${hues[h % hues.length]} 62% 52%)`;
+}
