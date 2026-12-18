@@ -4,7 +4,7 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=10';
+import * as C from './core.js?v=11';
 
 const { won, esc, pad, rid } = C;
 
@@ -174,6 +174,10 @@ async function doLogin() {
       renderLogin('로그인 실패: ' + (e.code || e.message));
     }
   }
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(e => console.warn('서비스 워커 등록 실패', e)));
 }
 
 getRedirectResult(auth).catch(e => renderLogin('로그인 실패: ' + (e.code || e.message)));
