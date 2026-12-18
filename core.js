@@ -395,3 +395,118 @@ export function lastPayAccount(list, cardId) {
   for (const r of list) if (r.k === 't' && r.to === cardId && (!best || r.t > best.t)) best = r;
   return best ? best.a : null;
 }
+
+// ---------- 월별 / 주별 ----------
+// 그 달을 포함하는 주(일~토) 목록, 최신 주가 먼저
+export function weeksOfMonth(ym) {
+  const y = +ym.slice(0, 4), m = +ym.slice(5, 7);
+  const first = new Date(y, m - 1, 1);
+  const last = new Date(y, m - 1, daysIn(y, m));
+  const start = new Date(first);
+  start.setDate(start.getDate() - start.getDay());
+  const out = [];
+  for (let d = new Date(start); d <= last; d.setDate(d.getDate() + 7)) {
+    const e = new Date(d); e.setDate(e.getDate() + 6);
+    out.push([ymd(d), ymd(e)]);
+  }
+  return out.reverse();
+}
+
+// 내용별 모아보기
+export function byMemo(list, from, to, kind, exclude) {
+  const m = new Map();
+  for (const r of list) {
+    if (r.k !== kind) continue;
+    const d = r.t.slice(0, 10);
+    if (d < from || d > to) continue;
+    if (!isCounted(r, exclude)) continue;
+    const key = (r.m || '').trim() || `(${r.c || '내용 없음'})`;
+    const o = m.get(key) || { key, cnt: 0, amt: 0 };
+    o.cnt++; o.amt += r.amt;
+    m.set(key, o);
+  }
+  return [...m.values()];
+}
+
+// ---------- 빠른 입력 / 붙여넣기 ----------
+function toNumber(s) {
+  const t = String(s).replace(/,/g, '');
+  let m = t.match(/^(\d+(?:\.\d+)?)만(?:\s*(\d+)천)?$/);
+  if (m) return Math.round(parseFloat(m[1]) * 10000 + (m[2] ? +m[2] * 1000 : 0));
+  m = t.match(/^(\d+(?:\.\d+)?)천$/);
+  if (m) return Math.round(parseFloat(m[1]) * 1000);
+  m = t.match(/^\d+$/);
+  return m ? +t : NaN;
+}
+// "커피 4,000원", "점심 김밥 8500", "택시 1.2만" → { m, amt }
+export function parseQuickText(text) {
+  const s = String(text || '').trim();
+  if (!s) return null;
+  const re = /(-?)(\d[\d,]*(?:\.\d+)?(?:만(?:\s*\d+천)?|천)?)\s*원?/g;
+  let best = null, mm;
+  while ((mm = re.exec(s))) {
+    const v = toNumber(mm[2]);
+    if (!Number.isFinite(v) || v === 0) continue;
+    if (!best || mm.index >= best.index) best = { index: mm.index, len: mm[0].length, v: mm[1] ? -v : v };
+  }
+  if (!best) return { m: s, amt: null };
+  const memo = (s.slice(0, best.index) + ' ' + s.slice(best.index + best.len)).replace(/\s+/g, ' ').trim();
+  return { m: memo, amt: best.v };
+}
+
+// 카드 승인 문자·알림 → { amt, t, m, card, cancel }
+export function parseNotification(text, today = todayStr()) {
+  const s = String(text || '').replace(/\[Web발신\]/g, ' ').replace(/\r/g, '');
+  if (!s.trim()) return null;
+  const lines = s.split('\n').map(x => x.trim()).filter(Boolean);
+  const flat = lines.join(' ');
+  const cancel = /취소|승인취소/.test(flat);
+  // 금액: "원"이 붙은 숫자 중 누적·잔액·한도가 아닌 첫 번째
+  let amt = null;
+  const amtRe = /(누적|잔액|한도|포인트|적립)?[^\d\n]{0,3}(\d{1,3}(?:,\d{3})+|\d+)\s*원/g;
+  let m;
+  while ((m = amtRe.exec(flat))) {
+    if (m[1]) continue;
+    amt = +m[2].replace(/,/g, '');
+    if (amt) break;
+  }
+  // 날짜·시각
+  let date = today, time = '';
+  const dm = flat.match(/(\d{1,2})[/.월]\s*(\d{1,2})일?/);
+  if (dm) {
+    const y = +today.slice(0, 4), mo = +dm[1], d = +dm[2];
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      let yy = y;
+      if (`${y}-${pad(mo)}-${pad(d)}` > today) yy = y - 1;
+      date = `${yy}-${pad(mo)}-${pad(d)}`;
+    }
+  }
+  const tm = flat.match(/(\d{1,2}):(\d{2})/);
+  if (tm) time = `${pad(+tm[1])}:${tm[2]}`;
+  // 가맹점: 시각 뒤 글자, 없으면 마지막 줄
+  let memo = '';
+  if (tm) {
+    const after = flat.slice(flat.indexOf(tm[0]) + tm[0].length).replace(/누적.*$|잔액.*$/, '').trim();
+    memo = after.split(/\s{2,}/)[0].trim();
+  }
+  if (!memo && lines.length) memo = lines[lines.length - 1];
+  memo = memo.replace(/(\d{1,3}(?:,\d{3})+|\d+)\s*원/g, '').replace(/일시불|할부|\d+개월|승인|체크|신용/g, '').replace(/\s+/g, ' ').trim();
+  const card = (flat.match(/(삼성|현대|신한|국민|KB|롯데|우리|하나|비씨|BC|농협|NH|씨티|카카오|토스|네이버)/i) || [])[1] || '';
+  return { amt: amt == null ? null : (cancel ? -amt : amt), t: time ? `${date} ${time}` : date, m: memo, card, cancel };
+}
+
+// 기간별 자산 유형 지출 (요약용)
+export function spendByAssetType(list, assets, from, to, exclude) {
+  const amap = new Map(assets.map(a => [a.id, a]));
+  const out = { cashbank: 0, credit: 0, check: 0, pay: 0, etc: 0 };
+  for (const r of list) {
+    if (r.k !== 'e') continue;
+    const d = r.t.slice(0, 10);
+    if (d < from || d > to) continue;
+    if (!isCounted(r, exclude)) continue;
+    const t = (amap.get(r.a) || {}).type;
+    const key = t === 'cash' || t === 'bank' ? 'cashbank' : t === 'credit' ? 'credit' : t === 'check' ? 'check' : t === 'pay' ? 'pay' : 'etc';
+    out[key] += r.amt;
+  }
+  return out;
+}
