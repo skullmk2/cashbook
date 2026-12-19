@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=17';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=17';
+import * as C from './core.js?v=18';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=18';
 
 const { won, esc, pad, rid } = C;
 
@@ -193,7 +193,7 @@ onAuthStateChanged(auth, user => {
   S.unsub.push(onSnapshot(cfgRef(), snap => {
     if (snap.exists()) {
       S.cfg = Object.assign(defaultCfg(), snap.data());
-      if (!snap.metadata.fromCache && upgradePresets(S.cfg)) saveCfg().catch(console.error);
+      if (upgradePresets(S.cfg)) saveCfg().catch(console.error);
     } else if (snap.metadata.fromCache) {
       return; // 서버 응답을 기다림 (새 기기에서 기존 설정을 덮어쓰지 않도록)
     } else if (!S.cfgLoaded) {
@@ -1077,11 +1077,20 @@ function viewCards() {
 
 function openCardDetail(id, pv0) {
   const a = S.amap.get(id);
-  let pv = pv0 || 'cur';
-  const el = live(openSheet(`${a.name} 실적`, () => {
+  let off = pv0 === 'prev' ? -1 : 0; // 0 = 이번 기간, -1 = 지난 기간 ...
+  const view = () => {
     const i = cardInfo(a);
-    const per = pv === 'cur' ? i.cur : i.prev;
-    const perf = pv === 'cur' ? i.pCur : i.pPrev;
+    const sd = i.cs.perfStartDay || 1;
+    let per = i.cur;
+    for (let k = 0; k < -off; k++) per = C.prevPeriod(per, sd);
+    const prevPer = C.prevPeriod(per, sd);
+    const perf = C.cardPerformance(S.all, a, per);
+    const prevPerf = C.cardPerformance(S.all, a, prevPer).total;
+    const ben = C.calcBenefits(S.all, a, per, prevPerf);
+    return { i, per, perf, prevPerf, ben };
+  };
+  const el = live(openSheet(`${a.name} 실적`, () => {
+    const { i, per, perf, prevPerf, ben } = view();
     const benRow = r => {
       const lim = r.b.type === 'monthly' ? '' : r.maxCount ? ` · 월 ${r.maxCount}회` : r.cap ? '' : ' · 한도 없음';
       const tag = r.active ? '' : ' <span class="tag" style="background:var(--line);color:var(--sub)">전월실적 미달</span>';
@@ -1089,15 +1098,17 @@ function openCardDetail(id, pv0) {
       return `<div class="catrow"><div class="row between"><span>${esc(r.b.name || '혜택')}${tag}</span><span class="num">${won(r.amt)}${r.cap > 0 ? ` <span class="muted">/ ${won(r.cap)}</span>` : ''}</span></div><div class="muted">${sub}</div>${r.b.desc ? `<div class="muted" style="font-size:12px;margin-top:2px">대상: ${esc(r.b.desc)}</div>` : ''}</div>`;
     };
     const groups = ['discount', 'point', 'perk'].map(k => {
-      const rows = i.benCur.rows.filter(r => r.kind === k);
+      const rows = ben.rows.filter(r => r.kind === k);
       if (!rows.length) return '';
-      const sum = k === 'discount' ? i.benCur.total : k === 'point' ? i.benCur.point : i.benCur.perk;
+      const sum = k === 'discount' ? ben.total : k === 'point' ? ben.point : ben.perk;
       return `<div class="row between" style="margin-top:6px"><b>${KIND_NAME[k]}</b><span class="num"><b>${won(sum)}</b></span></div>${rows.map(benRow).join('')}`;
     }).join('');
     const chosen = (i.cs.groups || []).map(g => { const o = g.options.find(o => String(o.v) === String((i.cs.choices || {})[g.id])); return `${esc(g.label)}: ${o ? esc(o.label) : '선택 안 함'}`; }).join('<br>');
-    return `${perfSection(a, i, per, perf, pv)}${groups ? `<div class="card"><h3>이번 기간 혜택 (${fmtP(i.cur)})</h3><div class="muted">지난 실적 ${won(i.perfPrev)}원 기준${i.benCur.capped ? ` · 월 합계 한도 ${won(i.cs.totalCap)}원 적용` : ''}</div>${(CARD_PRESETS.find(p => p.id === i.cs.preset) || {}).exNote ? `<div class="muted" style="margin-top:4px">${esc(CARD_PRESETS.find(p => p.id === i.cs.preset).exNote)}</div>` : ''}${chosen ? `<div class="muted" style="margin-top:4px">${chosen}</div>` : ''}${groups}</div>` : ''}
-      <div class="muted" style="margin:4px 4px 8px">실적 인정 ${perf.items.length}건 · ${won(perf.total)}원</div>
-      ${dayBlocks([...perf.items].sort((x, y) => (x.t < y.t ? 1 : -1)), S.cfg.statsExclude)}`;
+    return `${perfSection(a, i, per, perf, off)}${groups ? `<div class="card"><h3>혜택 (${fmtP(per)})</h3><div class="muted">전월 실적 ${won(prevPerf)}원 기준${ben.capped ? ` · 월 합계 한도 ${won(i.cs.totalCap)}원 적용` : ''}</div>${(CARD_PRESETS.find(p => p.id === i.cs.preset) || {}).exNote ? `<div class="muted" style="margin-top:4px">${esc(CARD_PRESETS.find(p => p.id === i.cs.preset).exNote)}</div>` : ''}${chosen ? `<div class="muted" style="margin-top:4px">${chosen}</div>` : ''}${groups}</div>` : ''}
+      <div class="card"><h3>실적 인정 ${perf.items.length}건 · ${won(perf.total)}원</h3>
+        ${[...perf.items].sort((x, y) => (x.t < y.t ? 1 : -1)).map(r => `<div class="catrow"><div class="row between"><span data-act="edit" data-id="${r.id}" style="cursor:pointer">${esc(r.m || r.c || '')}</span><span class="num">${won(r.amt)}</span></div>
+          <div class="row between"><span class="muted">${r.t.slice(5, 10).replace('-', '/')} · ${esc(r.c || '')}${r.pf === 'in' ? ' · 직접 넣음' : ''}</span><button class="btn sm sub" style="white-space:nowrap" data-act="pfok" data-id="${r.id}">빼기</button></div></div>`).join('') || '<div class="muted">없어요</div>'}
+      </div>`;
   }));
   const mark = async (tid, how) => {
     const r = S.all.find(x => x.id === tid);
@@ -1110,19 +1121,18 @@ function openCardDetail(id, pv0) {
     await saveTx(n, r);
   };
   el._local = {
-    pfview: t => { pv = t.dataset.v; el.querySelector('.sheetbody').innerHTML = el._draw(); },
+    pfmon: t => { off = Math.min(0, off + Number(t.dataset.v)); el.querySelector('.sheetbody').innerHTML = el._draw(); },
     pfok: t => mark(t.dataset.id, 'out'),
     pfin: t => mark(t.dataset.id, 'in'),
     pfreset: t => mark(t.dataset.id, 'auto'),
     pfallok: async () => {
-      const i = cardInfo(a);
-      const perf = pv === 'cur' ? i.pCur : i.pPrev;
+      const { perf } = view();
       for (const x of perf.excluded.filter(x => !x.confirmed)) await mark(x.r.id, 'out');
       toast('제외 후보를 모두 확정했어요');
     },
   };
 }
-function perfSection(a, i, per, perf, pv) {
+function perfSection(a, i, per, perf, off) {
   const exSum = perf.excluded.reduce((s, x) => s + x.r.amt, 0);
   const pending = perf.excluded.filter(x => !x.confirmed);
   const done = perf.excluded.filter(x => x.confirmed);
@@ -1133,8 +1143,9 @@ function perfSection(a, i, per, perf, pv) {
   const goals = (i.cs.goals || []).map(Number).filter(Boolean).sort((x, y) => x - y);
   const goal = goals.find(g => g > perf.total) || goals[goals.length - 1] || 0;
   return `<div class="card">
-    <div class="seg full" style="margin-bottom:10px"><button class="${pv === 'cur' ? 'on' : ''}" data-act="pfview" data-v="cur">이번 기간</button><button class="${pv === 'prev' ? 'on' : ''}" data-act="pfview" data-v="prev">지난 기간</button></div>
-    <div class="muted">${fmtP(per)}</div>
+    <div class="row between" style="margin-bottom:6px"><button class="iconbtn" data-act="pfmon" data-v="-1">‹</button>
+      <div style="text-align:center"><b>${+per[0].slice(0, 4)}년 ${+per[0].slice(5, 7)}월${off === 0 ? ' (이번 달)' : ''}</b><div class="muted" style="font-size:12px">${fmtP(per)}</div></div>
+      <button class="iconbtn" data-act="pfmon" data-v="1" style="${off === 0 ? 'visibility:hidden' : ''}">›</button></div>
     <div class="row between" style="margin-top:6px"><b>실적 인정</b><span class="num"><b>${won(perf.total)}원</b>${goal ? ` <span class="muted">/ ${won(goal)}</span>` : ''}</span></div>
     <div class="row between"><span class="muted">실적 제외</span><span class="num muted">${won(exSum)}원 · ${perf.excluded.length}건</span></div>
     ${pending.length ? `<div class="muted" style="margin-top:4px">확인 안 한 후보 ${pending.length}건은 일단 빼고 계산했어요.</div>` : ''}
