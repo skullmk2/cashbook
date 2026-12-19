@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=16';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=16';
+import * as C from './core.js?v=17';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=17';
 
 const { won, esc, pad, rid } = C;
 
@@ -833,7 +833,7 @@ function openAsset(id) {
     const today = C.todayStr();
     const ref = st.ym === today.slice(0, 7) ? today : monthRange(st.ym)[1];
     const per = C.periodOf(ref, cs.perfStartDay || 1);
-    const perf = C.cardPerformance(S.all, id, per).total;
+    const perf = C.cardPerformance(S.all, a, per).total;
     const goal = goals.find(g => g > perf) || goals[goals.length - 1] || 0;
     const fmt = d => `${d.slice(2, 4)}.${+d.slice(5, 7)}.${+d.slice(8)}`;
     return `<div class="card" style="padding:10px 16px">
@@ -1006,12 +1006,12 @@ function cardInfo(a) {
   const cur = C.periodOf(today, sd);
   const prev = C.prevPeriod(cur, sd);
   const prev2 = C.prevPeriod(prev, sd);
-  const perfCur = C.cardPerformance(S.all, a.id, cur).total;
-  const perfPrev = C.cardPerformance(S.all, a.id, prev).total;
-  const perfPrev2 = C.cardPerformance(S.all, a.id, prev2).total;
+  const pCur = C.cardPerformance(S.all, a, cur), pPrev = C.cardPerformance(S.all, a, prev);
+  const perfCur = pCur.total, perfPrev = pPrev.total;
+  const perfPrev2 = C.cardPerformance(S.all, a, prev2).total;
   const benCur = C.calcBenefits(S.all, a, cur, perfPrev);
   const benPrev = C.calcBenefits(S.all, a, prev, perfPrev2);
-  return { cs, cur, prev, perfCur, perfPrev, benCur, benPrev };
+  return { cs, cur, prev, perfCur, perfPrev, pCur, pPrev, benCur, benPrev };
 }
 function hasKind(cs, kind) {
   return (cs.benefits || []).some(b => C.benefitOn(b, cs) && (b.kind || 'discount') === kind && b.type !== 'monthly');
@@ -1062,14 +1062,26 @@ function viewCards() {
   const fillCard = fillable.length ? `<div class="card"><div class="row between"><b>카드 혜택 미리 채우기</b></div>
     <div class="muted" style="margin-top:6px">${fillable.map(a => `${esc(a.name)} → ${esc(presetFor(a).name)}`).join('<br>')}</div>
     <button class="btn block" style="margin-top:10px" data-act="presetall">한 번에 채우기</button></div>` : '';
-  return `<div class="top"><h1>카드</h1></div><div class="wrap">${billsCard(false)}${fillCard}${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
+  const todayD = +C.todayStr().slice(8);
+  const checks = cards.map(a => {
+    const cs = a.card || {};
+    if (!(cs.goals || []).length) return null;
+    const i = cardInfo(a);
+    const pay = Number(cs.payDay) || C.inferPayDay(S.all, a.id) || 1;
+    if (todayD < pay || !i.pPrev.pending) return null;
+    return `<div class="row between" style="margin-top:8px"><span>${esc(a.name)} · ${+i.prev[0].slice(5, 7)}월분 실적 확인 ${i.pPrev.pending}건</span><button class="btn sm sub" data-act="carddetail" data-id="${a.id}" data-pv="prev">확인</button></div>`;
+  }).filter(Boolean);
+  const checkCard = checks.length ? `<div class="card" style="background:var(--accent-soft)"><b>결제일 실적 확인</b>${checks.join('')}</div>` : '';
+  return `<div class="top"><h1>카드</h1></div><div class="wrap">${checkCard}${billsCard(false)}${fillCard}${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
 }
 
-function openCardDetail(id) {
+function openCardDetail(id, pv0) {
   const a = S.amap.get(id);
-  openSheet(`${a.name} 실적`, () => {
+  let pv = pv0 || 'cur';
+  const el = live(openSheet(`${a.name} 실적`, () => {
     const i = cardInfo(a);
-    const perf = C.cardPerformance(S.all, id, i.cur);
+    const per = pv === 'cur' ? i.cur : i.prev;
+    const perf = pv === 'cur' ? i.pCur : i.pPrev;
     const benRow = r => {
       const lim = r.b.type === 'monthly' ? '' : r.maxCount ? ` · 월 ${r.maxCount}회` : r.cap ? '' : ' · 한도 없음';
       const tag = r.active ? '' : ' <span class="tag" style="background:var(--line);color:var(--sub)">전월실적 미달</span>';
@@ -1083,11 +1095,59 @@ function openCardDetail(id) {
       return `<div class="row between" style="margin-top:6px"><b>${KIND_NAME[k]}</b><span class="num"><b>${won(sum)}</b></span></div>${rows.map(benRow).join('')}`;
     }).join('');
     const chosen = (i.cs.groups || []).map(g => { const o = g.options.find(o => String(o.v) === String((i.cs.choices || {})[g.id])); return `${esc(g.label)}: ${o ? esc(o.label) : '선택 안 함'}`; }).join('<br>');
-    return `${groups ? `<div class="card"><h3>이번 기간 혜택 (${fmtP(i.cur)})</h3><div class="muted">지난 실적 ${won(i.perfPrev)}원 기준${i.benCur.capped ? ` · 월 합계 한도 ${won(i.cs.totalCap)}원 적용` : ''}</div>${(CARD_PRESETS.find(p => p.id === i.cs.preset) || {}).exNote ? `<div class="muted" style="margin-top:4px">${esc(CARD_PRESETS.find(p => p.id === i.cs.preset).exNote)}</div>` : ''}${chosen ? `<div class="muted" style="margin-top:4px">${chosen}</div>` : ''}${groups}</div>` : ''}
-      <div class="muted" style="margin:4px 4px 8px">실적 반영 ${perf.items.length}건 · ${won(perf.total)}원 (실적제외 태그는 빠짐)</div>
+    return `${perfSection(a, i, per, perf, pv)}${groups ? `<div class="card"><h3>이번 기간 혜택 (${fmtP(i.cur)})</h3><div class="muted">지난 실적 ${won(i.perfPrev)}원 기준${i.benCur.capped ? ` · 월 합계 한도 ${won(i.cs.totalCap)}원 적용` : ''}</div>${(CARD_PRESETS.find(p => p.id === i.cs.preset) || {}).exNote ? `<div class="muted" style="margin-top:4px">${esc(CARD_PRESETS.find(p => p.id === i.cs.preset).exNote)}</div>` : ''}${chosen ? `<div class="muted" style="margin-top:4px">${chosen}</div>` : ''}${groups}</div>` : ''}
+      <div class="muted" style="margin:4px 4px 8px">실적 인정 ${perf.items.length}건 · ${won(perf.total)}원</div>
       ${dayBlocks([...perf.items].sort((x, y) => (x.t < y.t ? 1 : -1)), S.cfg.statsExclude)}`;
-  });
+  }));
+  const mark = async (tid, how) => {
+    const r = S.all.find(x => x.id === tid);
+    if (!r) return;
+    const n = { ...r, tags: (r.tags || []).filter(t => t !== '실적제외') };
+    delete n.pf;
+    if (how === 'out') n.tags.push('실적제외');
+    if (how === 'in') n.pf = 'in';
+    if (!n.tags.length) delete n.tags;
+    await saveTx(n, r);
+  };
+  el._local = {
+    pfview: t => { pv = t.dataset.v; el.querySelector('.sheetbody').innerHTML = el._draw(); },
+    pfok: t => mark(t.dataset.id, 'out'),
+    pfin: t => mark(t.dataset.id, 'in'),
+    pfreset: t => mark(t.dataset.id, 'auto'),
+    pfallok: async () => {
+      const i = cardInfo(a);
+      const perf = pv === 'cur' ? i.pCur : i.pPrev;
+      for (const x of perf.excluded.filter(x => !x.confirmed)) await mark(x.r.id, 'out');
+      toast('제외 후보를 모두 확정했어요');
+    },
+  };
 }
+function perfSection(a, i, per, perf, pv) {
+  const exSum = perf.excluded.reduce((s, x) => s + x.r.amt, 0);
+  const pending = perf.excluded.filter(x => !x.confirmed);
+  const done = perf.excluded.filter(x => x.confirmed);
+  const forced = perf.items.filter(r => r.pf === 'in');
+  const note = (CARD_PRESETS.find(p => p.id === i.cs.preset) || {}).perfNote;
+  const exRow = (x, btns) => `<div class="catrow"><div class="row between"><span>${esc(x.r.m || x.r.c || '')}</span><span class="num">${won(x.r.amt)}</span></div>
+    <div class="row between"><span class="muted">${x.r.t.slice(5, 10).replace('-', '/')} · ${esc(x.reason)}</span><span class="row" style="gap:6px">${btns}</span></div></div>`;
+  const goals = (i.cs.goals || []).map(Number).filter(Boolean).sort((x, y) => x - y);
+  const goal = goals.find(g => g > perf.total) || goals[goals.length - 1] || 0;
+  return `<div class="card">
+    <div class="seg full" style="margin-bottom:10px"><button class="${pv === 'cur' ? 'on' : ''}" data-act="pfview" data-v="cur">이번 기간</button><button class="${pv === 'prev' ? 'on' : ''}" data-act="pfview" data-v="prev">지난 기간</button></div>
+    <div class="muted">${fmtP(per)}</div>
+    <div class="row between" style="margin-top:6px"><b>실적 인정</b><span class="num"><b>${won(perf.total)}원</b>${goal ? ` <span class="muted">/ ${won(goal)}</span>` : ''}</span></div>
+    <div class="row between"><span class="muted">실적 제외</span><span class="num muted">${won(exSum)}원 · ${perf.excluded.length}건</span></div>
+    ${pending.length ? `<div class="muted" style="margin-top:4px">확인 안 한 후보 ${pending.length}건은 일단 빼고 계산했어요.</div>` : ''}
+    ${note ? `<div class="muted" style="font-size:12px;margin-top:6px">${esc(note)}</div>` : ''}
+  </div>
+  ${pending.length ? `<div class="card"><div class="row between"><h3 style="margin:0">제외 후보 ${pending.length}건</h3><button class="btn sm" style="white-space:nowrap" data-act="pfallok">모두 빼기</button></div>
+    ${pending.map(x => exRow(x, `<button class="btn sm sub" style="white-space:nowrap" data-act="pfok" data-id="${x.r.id}">빼기</button><button class="btn sm sub" style="white-space:nowrap" data-act="pfin" data-id="${x.r.id}">넣기</button>`)).join('')}</div>` : ''}
+  ${done.length ? `<details class="card"><summary><b>확정한 제외 ${done.length}건</b> <span class="muted">${won(done.reduce((s, x) => s + x.r.amt, 0))}원</span></summary>
+    ${done.map(x => exRow(x, `<button class="btn sm sub" style="white-space:nowrap" data-act="pfin" data-id="${x.r.id}">넣기</button>`)).join('')}</details>` : ''}
+  ${forced.length ? `<details class="card"><summary><b>직접 실적에 넣은 것 ${forced.length}건</b></summary>
+    ${forced.map(r => exRow({ r, reason: '직접 넣음' }, `<button class="btn sm sub" style="white-space:nowrap" data-act="pfreset" data-id="${r.id}">자동으로</button>`)).join('')}</details>` : ''}`;
+}
+
 
 function openCardSettings(id) {
   const a = S.amap.get(id);
@@ -2319,7 +2379,7 @@ document.addEventListener('click', async e => {
     case 'assetedit': openAssetEdit(t.dataset.id); break;
     case 'filterasset': S.filter = { a: [t.dataset.id], c: [], k: [] }; S.tab = 'list'; if (S.listMode === 'sum') S.listMode = 'day'; while (sheets.children.length) closeSheet(); render(); break;
     case 'cardset': openCardSettings(t.dataset.id); break;
-    case 'carddetail': live(openCardDetailWrap(t.dataset.id)); break;
+    case 'carddetail': openCardDetail(t.dataset.id, t.dataset.pv); break;
     case 'carddiscount': openCardDiscount(t.dataset.id); break;
     case 'presetall': await presetAll(); break;
     case 'cardpay': openCardPay(t.dataset.id); break;

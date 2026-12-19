@@ -122,18 +122,64 @@ export function prevPeriod(period, startDay = 1) {
   return periodOf(ymd(d), startDay);
 }
 
-export function cardPerformance(list, cardId, period) {
-  let s = 0;
-  const items = [];
+// 카드 실적: 기간 안의 그 카드 지출 (마이너스 기록은 차감하지 않음)
+//  - '실적제외' 태그: 확정 제외 / r.pf === 'in': 확정 포함
+//  - 카드 설정 perfRules(상품권·충전·할부 등)와 perfEx 혜택(할인받은 결제)에 걸리면 '제외 후보'로 자동으로 뺌
+const INST_RE = /\(\d+\/\d+\)/;
+export function perfRuleHit(rule, r) {
+  const memo = ((r.m || '') + ' ' + (r.x || '')).toLowerCase();
+  if (splitKw(rule.exKeywords).some(k => memo.includes(k))) return false;
+  if ((rule.cats || []).includes(r.c)) return true;
+  if (rule.inst && INST_RE.test(r.m || '')) return true;
+  return splitKw(rule.keywords).some(k => memo.includes(k));
+}
+const perfCache = new WeakMap();
+export function cardPerformance(list, card, period, depth = 3) {
+  if (typeof card === 'string') card = { id: card };
+  const cs = card.card || {};
+  let cache = perfCache.get(list);
+  if (!cache) { cache = new Map(); perfCache.set(list, cache); }
+  const key = `${card.id}|${period[0]}|${period[1]}|${depth}`;
+  const hit = cache.get(key);
+  if (hit && hit.cs === card.card) return hit.res;
+  const txs = [];
   for (const r of list) {
-    if (r.k !== 'e' || r.a !== cardId) continue;
+    if (r.k !== 'e' || r.a !== card.id || !(r.amt > 0)) continue;
     const d = r.t.slice(0, 10);
     if (d < period[0] || d > period[1]) continue;
-    if (r.tags && r.tags.includes('실적제외')) continue;
-    s += r.amt;
-    items.push(r);
+    txs.push(r);
   }
-  return { total: s, items };
+  const ex = new Map();
+  for (const r of txs) {
+    if (r.tags && r.tags.includes('실적제외')) { ex.set(r.id, { reason: '직접 뺌', confirmed: true }); continue; }
+    if (r.pf === 'in') continue;
+    const rule = (cs.perfRules || []).find(x => perfRuleHit(x, r));
+    if (rule) ex.set(r.id, { reason: rule.reason, confirmed: false });
+  }
+  if ((cs.benefits || []).some(b => b.perfEx && benefitOn(b, cs))) {
+    const sd = cs.perfStartDay || 1;
+    const pp = prevPeriod(period, sd);
+    const prevPerf = depth > 0 ? cardPerformance(list, card, pp, depth - 1).total
+      : list.reduce((s, r) => s + (r.k === 'e' && r.a === card.id && r.amt > 0 && r.t.slice(0, 10) >= pp[0] && r.t.slice(0, 10) <= pp[1] && !(r.tags || []).includes('실적제외') ? r.amt : 0), 0);
+    const res = calcBenefits(list, card, period, prevPerf);
+    for (const row of res.rows) {
+      if (!row.b.perfEx) continue;
+      for (const it of row.items) {
+        if (!(it.v > 0) || ex.has(it.r.id) || it.r.pf === 'in') continue;
+        ex.set(it.r.id, { reason: `${row.b.name} 할인 받음`, confirmed: false });
+      }
+    }
+  }
+  const items = [], excluded = [];
+  let total = 0, pending = 0;
+  for (const r of txs) {
+    const e = ex.get(r.id);
+    if (e) { excluded.push({ r, ...e }); if (!e.confirmed) pending++; }
+    else { items.push(r); total += r.amt; }
+  }
+  const res = { total, items, excluded, pending };
+  cache.set(key, { cs: card.card, res });
+  return res;
 }
 
 const splitKw = v => String(v || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
@@ -227,7 +273,7 @@ export function benefitStatus(list, card, date, excludeId) {
   const cs = card.card || {};
   const sd = cs.perfStartDay || 1;
   const per = periodOf(date, sd);
-  const prevPerf = cardPerformance(list, card.id, prevPeriod(per, sd)).total;
+  const prevPerf = cardPerformance(list, card, prevPeriod(per, sd)).total;
   const res = calcBenefits(excludeId ? list.filter(r => r.id !== excludeId) : list, card, per, prevPerf);
   return { per, prevPerf, rows: res.rows };
 }
