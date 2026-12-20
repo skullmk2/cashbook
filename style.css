@@ -336,3 +336,5 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .calday.today { box-shadow: inset 0 0 0 1.5px var(--line); font-weight: 700; }
 .calday.sel { background: var(--accent, #3182f6); color: #fff !important; font-weight: 700; }
 .calday:active { background: var(--line); }
+.tag.tagx { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
+.tag.tagx span { opacity: .6; margin-left: 2px; }

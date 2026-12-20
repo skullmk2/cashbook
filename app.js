@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=24';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=24';
+import * as C from './core.js?v=25';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=25';
 
 const { won, esc, pad, rid } = C;
 
@@ -1045,7 +1045,8 @@ function viewCards() {
     const bills = a.type === 'credit' ? C.cardBills(S.all, a) : null;
     return `<div class="card">
       <div class="row between"><div class="row"><b>${esc(a.name)}</b><span class="muted">${C.typeName(a.type)}</span></div><button class="link" data-act="cardset" data-id="${a.id}">설정</button></div>
-      <div class="row between" style="margin-top:10px"><span class="muted">이번 실적 (${fmtP(i.cur)})</span><span class="num"><b>${won(i.perfCur)}</b>${goal ? ` / ${won(goal)}` : ''}</span></div>
+      <div class="row between" style="margin-top:10px"><span class="muted">이번 이용 (${fmtP(i.cur)})</span><span class="num">${won(i.pCur.total + i.pCur.excluded.reduce((s, x) => s + x.r.amt, 0))}</span></div>
+      <div class="row between" style="margin-top:4px"><span class="muted">그중 실적</span><span class="num"><b>${won(i.perfCur)}</b>${goal ? ` / ${won(goal)}` : ''}</span></div>
       ${goal ? `<div class="bar" style="margin-top:6px"><i style="width:${pct}%;background:${i.perfCur >= goal ? 'var(--ok)' : 'var(--accent)'}"></i></div>
         <div class="muted" style="margin-top:4px">${i.perfCur >= goal ? '실적 달성 ✓' : `${won(goal - i.perfCur)}원 더 쓰면 ${reached + 1}구간 달성`}</div>` : '<div class="muted" style="margin-top:4px">실적 기준을 설정하면 진행률이 보여요</div>'}
       <div class="row between" style="margin-top:8px"><span class="muted">지난 실적 (${fmtP(i.prev)})</span><span class="num">${won(i.perfPrev)}</span></div>
@@ -1148,7 +1149,8 @@ function perfSection(a, i, per, perf, off) {
     <div class="row between" style="margin-bottom:6px"><button class="iconbtn" data-act="pfmon" data-v="-1">‹</button>
       <div style="text-align:center"><b>${+per[0].slice(0, 4)}년 ${+per[0].slice(5, 7)}월${off === 0 ? ' (이번 달)' : ''}</b><div class="muted" style="font-size:12px">${fmtP(per)}</div></div>
       <button class="iconbtn" data-act="pfmon" data-v="1" style="${off === 0 ? 'visibility:hidden' : ''}">›</button></div>
-    <div class="row between" style="margin-top:6px"><b>실적 인정</b><span class="num"><b>${won(perf.total)}원</b>${goal ? ` <span class="muted">/ ${won(goal)}</span>` : ''}</span></div>
+    <div class="row between" style="margin-top:6px"><span>이용금액 (전체)</span><span class="num">${won(perf.total + exSum)}원 · ${perf.items.length + perf.excluded.length}건</span></div>
+    <div class="row between" style="margin-top:4px"><b>실적 인정</b><span class="num"><b>${won(perf.total)}원</b>${goal ? ` <span class="muted">/ ${won(goal)}</span>` : ''}</span></div>
     <div class="row between"><span class="muted">실적 제외</span><span class="num muted">${won(exSum)}원 · ${perf.excluded.length}건</span></div>
     ${pending.length ? `<div class="muted" style="margin-top:4px">확인 안 한 후보 ${pending.length}건은 일단 빼고 계산했어요.</div>` : ''}
     ${note ? `<div class="muted" style="font-size:12px;margin-top:6px">${esc(note)}</div>` : ''}
@@ -1642,7 +1644,7 @@ function openEntry(tx, preset = {}) {
   };
   const line = (key, label, valueHtml, act, extra = '') => `<div class="erow ${panel === key ? 'on' : ''}" data-act="${act}" style="${panel === key ? `--ac:${accent()}` : ''}"><span class="elabel">${label}</span><span class="eval">${valueHtml}</span>${extra}</div>`;
   const draw = () => {
-    const tagChips = (f.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join(' ');
+    const tagChips = (f.tags || []).map(t => `<button class="tag tagx" data-act="e_untag" data-v="${esc(t)}" title="태그 빼기">${esc(t)} <span aria-hidden="true">✕</span></button>`).join(' ');
     const favs = (S.cfg.favorites || []);
     return `
     ${preset.note ? `<div class="card" style="background:var(--accent-soft);margin-bottom:10px">${esc(preset.note)}</div>` : ''}
@@ -1839,6 +1841,7 @@ function openEntry(tx, preset = {}) {
     e_cat: t => { f.c = t.dataset.v; touched.c = true; next(); },
     e_asset: t => { if (f.a !== t.dataset.v) { touched.ben = false; f.ben = null; } f.a = t.dataset.v; touched.a = true; next(); },
     e_to: t => { f.to = t.dataset.v; next(); },
+    e_untag: t => { readText(); f.tags = (f.tags || []).filter(x => x !== t.dataset.v); redraw(); },
     e_tag: t => { const v = t.dataset.v; f.tags = (f.tags || []).includes(v) ? f.tags.filter(x => x !== v) : [...(f.tags || []), v]; redraw(); },
     e_newtag: () => { const v = (prompt('태그 이름') || '').trim(); if (v && !(f.tags || []).includes(v)) f.tags = [...(f.tags || []), v]; redraw(); },
     e_newcat: async () => {
