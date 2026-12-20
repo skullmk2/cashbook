@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=26';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=26';
+import * as C from './core.js?v=27';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=27';
 
 const { won, esc, pad, rid } = C;
 
@@ -1638,9 +1638,10 @@ function openEntry(tx, preset = {}) {
     if (selRow && Number(selRow.b.minAmt) > 0 && Number.isFinite(amt) && amt > 0 && amt < Number(selRow.b.minAmt)) note = `${won(selRow.b.minAmt)}원 이상 결제만 ${kindWord}돼요`;
     else if (selRow && ex > 0) note = `이번 ${kindWord} 예상 ${won(ex)}원`;
     else if (selRow && !selRow.active) note = `지난 실적 ${won(st.prevPerf)}원이라 이번 기간엔 ${kindWord}이 없어요`;
-    return `<div class="erow" style="display:block;padding-top:10px;padding-bottom:10px"><div class="row between"><span class="elabel">혜택</span><span class="muted" style="font-size:12px">${touched.ben ? '직접 고름' : sel ? '내용 보고 자동으로 고름' : '골라주세요'}</span></div>
-      <div class="chips" style="margin-top:8px">${rows.map(r => chip(r.b.name, r.b.name, left(r), !r.active || left(r) === '다 씀')).join('')}${chip('-', base ? base.b.name : '혜택 없음', base ? left(base) : '', false)}</div>
-      ${note ? `<div class="muted" style="margin-top:6px">${esc(note)}</div>` : ''}</div>`;
+    return `<div class="erow erow2"><span class="elabel">혜택</span><div class="ecol">
+      <div class="muted" style="font-size:12px">${touched.ben ? '직접 고름' : sel ? '내용 보고 자동으로 고름' : '골라주세요'}</div>
+      <div class="chips" style="margin-top:6px">${rows.map(r => chip(r.b.name, r.b.name, left(r), !r.active || left(r) === '다 씀')).join('')}${chip('-', base ? base.b.name : '혜택 없음', base ? left(base) : '', false)}</div>
+      ${note ? `<div class="muted" style="font-size:13px;margin-top:6px">${esc(note)}</div>` : ''}</div></div>`;
   };
   const pfHtml = () => {
     if (f.k !== 'e') return '';
@@ -1658,9 +1659,9 @@ function openEntry(tx, preset = {}) {
       note = ex ? `카드 기준으로 실적에서 빠질 것 같아요 · ${ex.reason}` : '지금은 실적에 들어가요';
     } else note = '저장하면 카드 기준대로 자동으로 정해져요';
     const b = (v, label) => `<button class="${mode === v ? 'on' : ''}" data-act="e_pf" data-v="${v}">${label}</button>`;
-    return `<div class="erow" style="display:block;padding-top:10px;padding-bottom:10px"><div class="row between" style="gap:10px"><span class="elabel">실적</span>
-      <div class="seg" style="flex:1;max-width:240px">${b('auto', '자동')}${b('out', '빼기')}${b('in', '넣기')}</div></div>
-      <div class="muted" style="font-size:12px;margin-top:6px">${esc(note)}</div></div>`;
+    return `<div class="erow erow2"><span class="elabel">실적</span><div class="ecol">
+      <div class="seg full" style="width:210px;max-width:100%">${b('auto', '자동')}${b('out', '빼기')}${b('in', '넣기')}</div>
+      <div class="muted" style="font-size:12px;margin-top:6px">${esc(note)}</div></div></div>`;
   };
   const line = (key, label, valueHtml, act, extra = '') => `<div class="erow ${panel === key ? 'on' : ''}" data-act="${act}" style="${panel === key ? `--ac:${accent()}` : ''}"><span class="elabel">${label}</span><span class="eval">${valueHtml}</span>${extra}</div>`;
   const draw = () => {

@@ -338,3 +338,6 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .calday:active { background: var(--line); }
 .tag.tagx { border: 0; cursor: pointer; font: inherit; font-size: 12px; }
 .tag.tagx span { opacity: .6; margin-left: 2px; }
+.erow.erow2 { align-items: flex-start; padding: 12px 0; cursor: default; }
+.erow.erow2 .elabel { padding-top: 4px; }
+.erow .ecol { flex: 1; min-width: 0; }
