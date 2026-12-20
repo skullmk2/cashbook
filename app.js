@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=20';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=20';
+import * as C from './core.js?v=21';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=21';
 
 const { won, esc, pad, rid } = C;
 
@@ -871,7 +871,7 @@ function openAsset(id) {
       for (const [d, rs] of days) {
         const ff = flows(rs);
         const dt = C.parseDate(d);
-        body += `<div class="day"><div class="dayhead"><span><b style="font-size:17px;color:var(--text)">${dt.getDate()}</b> ${C.DOW[dt.getDay()]}요일</span><span class="num"><span class="inc">${won(ff.inn)}원</span> &nbsp;<span class="exp">${won(ff.out)}원</span></span></div>
+        body += `<div class="day"><div class="dayhead" data-act="ad_day" data-d="${d}" style="cursor:pointer"><span><b style="font-size:17px;color:var(--text)">${dt.getDate()}</b> ${C.DOW[dt.getDay()]}요일 <span class="dayadd">＋</span></span><span class="num"><span class="inc">${won(ff.inn)}원</span> &nbsp;<span class="exp">${won(ff.out)}원</span></span></div>
           ${rs.map(r => rowHtml(r, showBal ? balOf.get(r.id) : null)).join('')}</div>`;
       }
       if (!list.length) body = '<div class="empty">이 달 기록이 없어요</div>';
@@ -922,6 +922,7 @@ function openAsset(id) {
     },
     ad_pick: () => openPicker('custom', st.tab === 'month', ym => { st.ym = st.tab === 'month' ? `${ym.slice(0, 4)}${st.ym.slice(4)}` : ym; redraw(); }, st.ym),
     ad_new: () => openEntry(null, { a: id, k: 'e', t: st.ym === C.todayStr().slice(0, 7) ? undefined : `${monthRange(st.ym)[1]} ${C.nowTime()}` }),
+    ad_day: t => openEntry(null, { a: id, k: 'e', t: `${t.dataset.d} ${C.nowTime()}` }),
     ad_stat: () => {
       const [from, to] = monthRange(st.ym);
       openSheet(`${a.name} · ${ymLabel(st.ym)}`, () => {

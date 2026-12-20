@@ -320,3 +320,5 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .chip.benchip { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.25; text-align: left; }
 .chip.benchip small { font-size: 11px; color: var(--sub); margin-top: 1px; }
 .chip.benchip.on small { color: inherit; opacity: .85; }
+.dayadd { display: inline-block; margin-left: 4px; width: 20px; height: 20px; line-height: 20px; text-align: center; border-radius: 50%; background: var(--line); color: var(--sub); font-size: 13px; }
+.dayhead[data-act]:active { background: var(--line); }
