@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=27';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=27';
+import * as C from './core.js?v=28';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=28';
 
 const { won, esc, pad, rid } = C;
 
@@ -837,10 +837,14 @@ function openAsset(id) {
     const perf = C.cardPerformance(S.all, a, per).total;
     const goal = goals.find(g => g > perf) || goals[goals.length - 1] || 0;
     const fmt = d => `${d.slice(2, 4)}.${+d.slice(5, 7)}.${+d.slice(8)}`;
+    const col = (k, v, align, extra = '') => `<div style="text-align:${align};min-width:0"><div class="muted" style="font-size:12px;white-space:nowrap">${k}</div><div class="num" style="margin-top:2px;white-space:nowrap;${extra}">${v}</div></div>`;
     return `<div class="card" style="padding:10px 16px">
-      <div class="row between"><span class="muted">실적 (${fmt(per[0])} ~ ${fmt(per[1])})</span><span class="muted">실적사용금액</span><span class="muted">남은금액</span></div>
-      <div class="row between" style="margin-top:2px"><span class="num" style="font-weight:700">${goal ? `${won(goal)}원 ${perf >= goal ? '<span style="color:var(--ok)">✔</span>' : ''}` : '<button class="link" data-act="cardset" data-id="' + id + '">실적 기준 설정</button>'}</span>
-        <span class="num">${won(perf)}원</span><span class="num muted">${goal ? won(goal - perf) + '원' : '-'}</span></div></div>`;
+      <div class="muted" style="font-size:12px;margin-bottom:6px">실적 기간 ${fmt(per[0])} ~ ${fmt(per[1])}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
+        ${col('실적 기준', goal ? `${won(goal)}원${perf >= goal ? ' <span style="color:var(--ok)">✔</span>' : ''}` : `<button class="link" data-act="cardset" data-id="${id}">설정하기</button>`, 'left', 'font-weight:700')}
+        ${col('실적 사용금액', `${won(perf)}원`, 'center')}
+        ${col('남은 금액', goal ? `${won(Math.max(0, goal - perf))}원` : '-', 'right', 'color:var(--sub)')}
+      </div></div>`;
   };
   const rowHtml = (r, bal) => {
     const d = delta(r);
