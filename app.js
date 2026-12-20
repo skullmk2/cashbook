@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=23';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=23';
+import * as C from './core.js?v=24';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=24';
 
 const { won, esc, pad, rid } = C;
 
@@ -1783,6 +1783,26 @@ function openEntry(tx, preset = {}) {
       panel = 'amt'; redraw();
     }
   };
+  // 키보드로 금액 입력 (PC)
+  const onKey = e => {
+    if (!el.isConnected) { document.removeEventListener('keydown', onKey); return; }
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    const tg = e.target;
+    if (tg && tg.matches && tg.matches('input, textarea, select')) return;
+    const bgs = document.querySelectorAll('.sheetbg');
+    if (bgs[bgs.length - 1] !== el) return; // 위에 다른 창이 떠 있으면 무시
+    const map = { '*': '×', 'x': '×', '/': '÷', '+': '+', '-': '-', '.': '.', '=': '=', 'Enter': '확인', 'Backspace': '⌫' };
+    let k = /^[0-9]$/.test(e.key) ? e.key : map[e.key];
+    if (e.key === 'Escape' && panel) { e.preventDefault(); readText(); panel = null; redraw(); return; }
+    if (!k) return;
+    if (panel !== 'amt') {
+      if (!/^[0-9]$/.test(e.key)) return; // 숫자를 치면 금액 칸으로
+      open('amt');
+    }
+    e.preventDefault();
+    el._local.e_key({ dataset: { v: k } });
+  };
+  document.addEventListener('keydown', onKey);
   el._local = {
     e_kind: t => { readText(); f.k = t.dataset.v; if (!isTr() && !cats(f.k).includes(f.c)) f.c = ''; panel = null; redraw(); },
     e_open_date: () => open('date'), e_open_amt: () => open('amt'), e_open_cat: () => open('cat'),
