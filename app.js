@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=22';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=22';
+import * as C from './core.js?v=23';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=23';
 
 const { won, esc, pad, rid } = C;
 
@@ -1524,6 +1524,7 @@ function openEntry(tx, preset = {}) {
   const touched = { c: !!preset.c || editing, a: !!preset.a || editing, ben: !!(tx && tx.ben) };
   const rep = { mode: null, n: 3, cycle: 'month' }; // 반복/할부
   let panel = null; // 'amt' | 'cat' | 'asset' | 'to' | 'date' | 'tag' | 'rep' | null
+  let calYm = null; // 달력에서 보고 있는 달
   let showX = !!f.x;
   const isTr = () => f.k === 't';
   const fmtDate = t => { const d = C.parseDate(t); return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}. (${C.DOW[d.getDay()]})${S.cfg.showTime && t.length > 10 ? ' ' + t.slice(11, 16) : ''}`; };
@@ -1552,12 +1553,26 @@ function openEntry(tx, preset = {}) {
     }
     if (panel === 'date') {
       const d = f.t.slice(0, 10);
-      const y = C.parseDate(C.todayStr()); y.setDate(y.getDate() - 1);
+      const ym = calYm || d.slice(0, 7);
+      const [Y, M] = ym.split('-').map(Number);
+      const first = new Date(Y, M - 1, 1).getDay();
+      const n = C.daysIn(Y, M);
+      const today = C.todayStr();
+      const y = C.parseDate(today); y.setDate(y.getDate() - 1);
+      let cells = '';
+      for (let i = 0; i < first; i++) cells += '<span></span>';
+      for (let day = 1; day <= n; day++) {
+        const ds = `${ym}-${String(day).padStart(2, '0')}`;
+        const dow = (first + day - 1) % 7;
+        cells += `<button class="calday${ds === d ? ' sel' : ''}${ds === today ? ' today' : ''}${dow === 0 ? ' sun' : dow === 6 ? ' sat' : ''}" data-act="e_calday" data-v="${ds}">${day}</button>`;
+      }
       return `<div class="phead"><span>날짜</span><button class="iconbtn" data-act="e_close">✕</button></div>
-        <div style="padding:12px">
-          ${S.cfg.showTime ? `<div class="grid2"><input id="e_date" type="date" value="${d}"><input id="e_time" type="time" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></div>`
-            : `<input id="e_date" type="date" value="${d}"><details style="margin-top:8px"><summary class="muted" style="cursor:pointer">시간 바꾸기 (같은 날 순서용)</summary><input id="e_time" type="time" style="margin-top:6px" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></details>`}
-          <div class="row" style="gap:8px;margin-top:10px"><button class="btn sm sub" data-act="e_day" data-v="${C.todayStr()}">오늘</button><button class="btn sm sub" data-act="e_day" data-v="${C.ymd(y)}">어제</button><span class="grow"></span><button class="btn sm" data-act="e_close">확인</button></div>
+        <div style="padding:8px 12px 12px">
+          <div class="row between"><button class="iconbtn" data-act="e_calm" data-v="-1">‹</button><b>${Y}년 ${M}월</b><button class="iconbtn" data-act="e_calm" data-v="1">›</button></div>
+          <div class="calgrid calhead">${C.DOW.map((w, i) => `<span class="${i === 0 ? 'sun' : i === 6 ? 'sat' : ''}">${w}</span>`).join('')}</div>
+          <div class="calgrid">${cells}</div>
+          <div class="row" style="gap:8px;margin-top:8px;align-items:center"><button class="btn sm sub" data-act="e_day" data-v="${today}">오늘</button><button class="btn sm sub" data-act="e_day" data-v="${C.ymd(y)}">어제</button>
+            <span class="grow"></span>${S.cfg.showTime ? '' : '<span class="muted" style="font-size:12px">시간</span>'}<input id="e_time" type="time" style="width:auto;padding:6px 8px" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></div>
         </div>`;
     }
     if (panel === 'tag') {
@@ -1651,7 +1666,7 @@ function openEntry(tx, preset = {}) {
         ${editing ? '<button class="link" data-act="ecopy">복사해서 새로 입력</button><button class="link exp" data-act="edel">삭제</button>' : ''}
       </div>
       ${editing && tx.src && tx.src !== 'app' ? `<div class="muted" style="text-align:center;margin-top:8px">가져온 기록 (${{ weple: '위플가계부', ventoy: '벤토이', pyeon: '편한가계부', bank: '엑셀 가져오기' }[tx.src] || tx.src})</div>` : ''}`}
-    <div style="height:${panel ? 330 : 20}px"></div>
+    <div style="height:${panel === 'date' ? 400 : panel ? 330 : 20}px"></div>
     ${panel ? `<div class="epanel">${panelHtml()}</div>` : ''}`;
   };
   const title = () => editing ? `${KTITLE[f.k]} 수정` : KTITLE[f.k];
@@ -1661,6 +1676,7 @@ function openEntry(tx, preset = {}) {
     const x = el.querySelector('#e_x'); if (x) f.x = x.value.trim();
     const d = el.querySelector('#e_date'), tm = el.querySelector('#e_time');
     if (d && d.value) f.t = d.value + (tm && tm.value ? ` ${tm.value}` : '');
+    else if (tm && tm.value) f.t = f.t.slice(0, 10) + ` ${tm.value}`;
   };
   const bindMemo = () => {
     const m = el.querySelector('#e_memo');
@@ -1779,7 +1795,15 @@ function openEntry(tx, preset = {}) {
       else { touched.ben = true; f.ben = v; }
       const box = el.querySelector('#e_benbox'); if (box) box.innerHTML = benHtml();
     },
-    e_day: t => { readText(); f.t = t.dataset.v + (f.t.length > 10 ? f.t.slice(10) : ''); redraw(); },
+    e_day: t => { readText(); f.t = t.dataset.v + (f.t.length > 10 ? f.t.slice(10) : ''); calYm = null; panel = f.amt ? null : 'amt'; redraw(); },
+    e_calday: t => { readText(); f.t = t.dataset.v + (f.t.length > 10 ? f.t.slice(10) : ''); calYm = null; panel = f.amt ? null : 'amt'; redraw(); },
+    e_calm: t => {
+      readText();
+      const [Y, M] = (calYm || f.t.slice(0, 7)).split('-').map(Number);
+      const dt = new Date(Y, M - 1 + Number(t.dataset.v), 1);
+      calYm = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      redraw();
+    },
     e_key: t => {
       const k = t.dataset.v;
       if (k === '확인' || k === '=') {

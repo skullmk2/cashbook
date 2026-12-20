@@ -328,3 +328,11 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .sugrow:active { background: var(--line); }
 .sugrow .sugm { font-size: 15px; color: var(--text); }
 .sugrow .sugs { font-size: 12px; color: var(--sub); margin-top: 2px; }
+.calgrid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
+.calgrid.calhead { margin: 6px 0 2px; font-size: 12px; color: var(--sub); }
+.calgrid .sun { color: #e5484d; }
+.calgrid .sat { color: #3b82f6; }
+.calday { height: 40px; border: 0; background: none; border-radius: 10px; font-size: 15px; color: var(--text); cursor: pointer; }
+.calday.today { box-shadow: inset 0 0 0 1.5px var(--line); font-weight: 700; }
+.calday.sel { background: var(--accent, #3182f6); color: #fff !important; font-weight: 700; }
+.calday:active { background: var(--line); }
