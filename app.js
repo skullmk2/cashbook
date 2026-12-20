@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=18';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=18';
+import * as C from './core.js?v=19';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=19';
 
 const { won, esc, pad, rid } = C;
 
@@ -1173,56 +1173,95 @@ function openCardSettings(id) {
     const o = g && g.options.find(o => String(o.v) === String(b.choice));
     return g ? `${g.label}: ${o ? o.label : b.choice} 선택 시` : '';
   };
+  const opened = new Set(); // 펼친 혜택
+  const catOpen = new Set(); // 분류 칩 펼친 혜택
+  let optOpen = false, offOpen = false;
+  const wonS = v => won(Number(v) || 0);
+  const kr = v => { v = Number(v) || 0; return v >= 10000 && v % 10000 === 0 ? `${v / 10000}만` : v >= 1000 && v % 1000 === 0 ? `${v / 1000}천` : won(v); };
+  const benSummary = b => {
+    const kw = (b.kind || 'discount') === 'point' ? '적립' : (b.kind === 'perk' ? '' : '할인');
+    const parts = [];
+    const nm = String(b.name || '');
+    const valTxt = b.type === 'monthly' ? `매달 ${kr(b.value)}원 상당` : b.type === 'fixed' ? `${won(Number(b.value) || 0)}원 ${kw}` : `${b.value ?? '?'}% ${kw}`;
+    if (!(b.type === 'rate' && nm.includes(`${b.value}%`)) && !(b.type === 'fixed' && nm.includes(won(Number(b.value) || 0)))) parts.push(valTxt.trim());
+    if ((b.capTiers || []).length) parts.push(`월 ${b.capTiers.map(t => kr(t[1])).join('/')}원`);
+    else if (Number(b.cap) > 0) parts.push(`월 ${kr(b.cap)}원`);
+    if ((b.countTiers || []).length) parts.push(`월 ${b.countTiers.map(t => t[1]).join('/')}회`);
+    else if (Number(b.maxCount) > 0) parts.push(`월 ${b.maxCount}회`);
+    if (b.type === 'rate' && !(b.capTiers || []).length && !(Number(b.cap) > 0)) parts.push('한도 없음');
+    if (Number(b.minAmt) > 0) parts.push(`${kr(b.minAmt)}원 이상 결제`);
+    if (Number(b.minPerf) > 0) parts.push(`실적 ${kr(b.minPerf)}원↑`);
+    if (b.base) parts.push('나머지 전부');
+    return parts.join(' · ');
+  };
   const benHtml = (b, idx) => {
     const off = !C.benefitOn(b, cs);
-    return `<div class="card" style="background:var(--bg);border:1px solid var(--line)${off ? ';opacity:.55' : ''}" data-ben="${idx}">
-      <div class="row between"><b>${esc(b.name || `혜택 ${idx + 1}`)}</b><button class="link exp" data-act="bendel" data-i="${idx}">삭제</button></div>
-      ${b.group ? `<div class="muted">${esc(grpLabel(b))}${off ? ' · 지금은 꺼짐' : ''}</div>` : ''}
-      ${b.desc ? `<div class="muted" style="font-size:12px">대상: ${esc(b.desc)}</div>` : ''}
+    const open = opened.has(idx);
+    const head = `<div class="row between" data-act="bentoggle" data-i="${idx}" style="cursor:pointer;gap:8px">
+        <div style="min-width:0"><b>${esc(b.name || `혜택 ${idx + 1}`)}</b><div class="muted" style="font-size:13px;margin-top:2px">${esc(benSummary(b))}</div></div>
+        <span class="muted" style="flex:none">${open ? '접기 ▴' : '고치기 ▾'}</span></div>
+      ${b.desc ? `<div class="muted" style="font-size:12px;margin-top:4px;${open ? '' : 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden'}">${esc(b.desc)}</div>` : ''}`;
+    if (!open) return `<div class="catrow" data-benrow="${idx}">${head}</div>`;
+    const cats = b.cats || [];
+    return `<div class="catrow" data-ben="${idx}">${head}
+      <div style="margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:12px">
       <div class="field"><label>이름</label><input data-k="name" value="${esc(b.name || '')}" placeholder="예: 커피 10% 할인"></div>
       <div class="grid2">
-        <div class="field"><label>종류</label><select data-k="kind"><option value="discount" ${(b.kind || 'discount') === 'discount' ? 'selected' : ''}>할인</option><option value="point" ${b.kind === 'point' ? 'selected' : ''}>적립</option><option value="perk" ${b.kind === 'perk' ? 'selected' : ''}>기타 혜택</option></select></div>
-        <div class="field"><label>방식</label><select data-k="type"><option value="rate" ${!b.type || b.type === 'rate' ? 'selected' : ''}>%</option><option value="fixed" ${b.type === 'fixed' ? 'selected' : ''}>건당 정액</option><option value="monthly" ${b.type === 'monthly' ? 'selected' : ''}>매달 고정</option></select></div>
-        <div class="field"><label>값 (% 또는 원)</label><input data-k="value" inputmode="decimal" value="${esc(b.value ?? '')}"></div>
-        <div class="field"><label>필요 전월실적 (원)</label><input data-k="minPerf" inputmode="decimal" value="${esc(b.minPerf ?? '')}" placeholder="없으면 비움"></div>
-        <div class="field"><label>월 한도 (원)</label><input data-k="cap" inputmode="decimal" value="${esc(b.cap ?? '')}" placeholder="없으면 비움"></div>
-        <div class="field"><label>월 횟수</label><input data-k="maxCount" inputmode="numeric" value="${esc(b.maxCount ?? '')}" placeholder="없으면 비움"></div>
+        <div class="field"><label>방식</label><select data-k="type"><option value="rate" ${!b.type || b.type === 'rate' ? 'selected' : ''}>%</option><option value="fixed" ${b.type === 'fixed' ? 'selected' : ''}>건당 정액(원)</option><option value="monthly" ${b.type === 'monthly' ? 'selected' : ''}>매달 고정(원)</option></select></div>
+        <div class="field"><label>값</label><input data-k="value" inputmode="decimal" value="${esc(b.value ?? '')}"></div>
+        <div class="field"><label>월 한도 (원)</label><input data-k="cap" inputmode="decimal" value="${esc(b.cap ?? '')}" placeholder="${(b.capTiers || []).length ? '구간별 (더 자세히)' : '없으면 비움'}"></div>
+        <div class="field"><label>월 횟수</label><input data-k="maxCount" inputmode="numeric" value="${esc(b.maxCount ?? '')}" placeholder="${(b.countTiers || []).length ? '구간별 (더 자세히)' : '없으면 비움'}"></div>
       </div>
-      <details${(b.capTiers || b.countTiers || b.minAmt || b.exKeywords || b.base) ? ' open' : ''}><summary class="muted" style="cursor:pointer">더 자세히</summary>
+      <div class="field"><label>내용 키워드 (쉼표로 구분)</label><input data-k="keywords" value="${esc(b.keywords || '')}" placeholder="예: 스타벅스, 투썸"></div>
+      <div class="field"><label>분류</label>
+        <div class="row between"><span class="muted">${cats.length ? esc(cats.join(', ')) : '안 고름 (키워드로만 찾아요)'}</span><button class="link" data-act="bencatopen" data-i="${idx}">${catOpen.has(idx) ? '닫기' : '분류로 고르기'}</button></div>
+        ${catOpen.has(idx) ? `<div class="chips" style="margin-top:6px">${S.cfg.categories.expense.map(c => `<button class="chip ${cats.includes(c) ? 'on' : ''}" data-act="bencat" data-i="${idx}" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : ''}
+      </div>
+      <details><summary class="muted" style="cursor:pointer">더 자세히</summary>
+        <div class="grid2">
+          <div class="field"><label>종류</label><select data-k="kind"><option value="discount" ${(b.kind || 'discount') === 'discount' ? 'selected' : ''}>할인</option><option value="point" ${b.kind === 'point' ? 'selected' : ''}>적립</option><option value="perk" ${b.kind === 'perk' ? 'selected' : ''}>기타 혜택</option></select></div>
+          <div class="field"><label>필요 전월실적 (원)</label><input data-k="minPerf" inputmode="decimal" value="${esc(b.minPerf ?? '')}" placeholder="없으면 비움"></div>
+          <div class="field"><label>건당 최소 금액</label><input data-k="minAmt" inputmode="decimal" value="${esc(b.minAmt ?? '')}" placeholder="없으면 비움"></div>
+          <div class="field"><label>나머지 전부</label><select data-k="base"><option value="">아니요</option><option value="1" ${b.base ? 'selected' : ''}>네</option></select></div>
+        </div>
         <div class="field"><label>실적 구간별 한도 (실적:한도, 쉼표)</label><input data-k="capTiers" value="${esc(tiersTxt(b.capTiers))}" placeholder="예: 300000:2000, 600000:4000"></div>
         <div class="field"><label>실적 구간별 횟수 (실적:횟수, 쉼표)</label><input data-k="countTiers" value="${esc(tiersTxt(b.countTiers))}" placeholder="예: 300000:1, 600000:2"></div>
-        <div class="grid2">
-          <div class="field"><label>건당 최소 금액</label><input data-k="minAmt" inputmode="decimal" value="${esc(b.minAmt ?? '')}" placeholder="없으면 비움"></div>
-          <div class="field"><label>나머지 전부</label><select data-k="base"><option value="">아니요</option><option value="1" ${b.base ? 'selected' : ''}>네 (다른 혜택 빼고 전부)</option></select></div>
-        </div>
         <div class="field"><label>빼는 내용 키워드 (쉼표)</label><input data-k="exKeywords" value="${esc(b.exKeywords || '')}" placeholder="예: 쿠팡이츠"></div>
       </details>
-      <div class="field"><label>해당 분류 (비우면 키워드만, 둘 다 비우면 전체)</label><div class="chips">${S.cfg.categories.expense.map(c => `<button class="chip ${(b.cats || []).includes(c) ? 'on' : ''}" data-act="bencat" data-i="${idx}" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>
-      <div class="field"><label>내용 키워드 (쉼표로 구분)</label><input data-k="keywords" value="${esc(b.keywords || '')}" placeholder="예: 스타벅스, 투썸"></div>
-    </div>`;
+      <div class="row between" style="margin-top:8px"><span class="muted">${b.group ? esc(grpLabel(b)) : ''}</span><button class="link exp" data-act="bendel" data-i="${idx}">이 혜택 삭제</button></div>
+      </div></div>`;
   };
   const sugg = presetFor(a);
-  const groupsHtml = () => (cs.groups || []).length ? `<div class="card"><h3>내가 고른 혜택</h3>${cs.groups.map(g => `<div class="field"><label>${esc(g.label)}</label><select data-grp="${esc(g.id)}"><option value="">선택 안 함</option>${g.options.map(o => `<option value="${esc(o.v)}" ${String((cs.choices || {})[g.id]) === String(o.v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`).join('')}<div class="muted">카드사 앱에서 바꾸면 여기서도 같이 바꿔주세요.</div></div>` : '';
-  const draw = () => `
-    <div class="card">
+  const pre = CARD_PRESETS.find(p => p.id === cs.preset) || null;
+  const groupsHtml = () => (cs.groups || []).length ? `<div class="card"><h3>내가 고른 혜택</h3>${cs.groups.map(g => `<div class="field"><label>${esc(g.label)}</label><select data-grp="${esc(g.id)}" data-act-change="grp"><option value="">선택 안 함</option>${g.options.map(o => `<option value="${esc(o.v)}" ${String((cs.choices || {})[g.id]) === String(o.v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`).join('')}<div class="muted">카드사 앱에서 바꾸면 여기서도 같이 바꿔주세요.</div></div>` : '';
+  const draw = () => {
+    const idxs = cs.benefits.map((b, i) => i);
+    const on = idxs.filter(i => C.benefitOn(cs.benefits[i], cs));
+    const offs = idxs.filter(i => !C.benefitOn(cs.benefits[i], cs));
+    return `
+    ${groupsHtml()}
+    <div class="card"><div class="row between"><h3 style="margin:0">혜택 ${on.length}개</h3><button class="btn sm sub" data-act="presetpick">혜택 불러오기</button></div>
+      ${pre ? `<div class="muted" style="font-size:13px;margin-top:6px">${esc(pre.name)} 기준${pre.note ? ` · ${esc(pre.note)}` : ''}</div>` : (sugg && !cs.benefits.length ? `<div class="muted" style="margin-top:6px">추천: ${esc(sugg.name)} — '혜택 불러오기'로 채울 수 있어요</div>` : '')}
+      <div style="margin-top:6px">${on.map(i => benHtml(cs.benefits[i], i)).join('') || '<div class="muted" style="padding:8px 0">아직 혜택이 없어요</div>'}</div>
+      <button class="btn sub block" data-act="benadd" style="margin-top:10px">+ 혜택 추가</button>
+      ${offs.length ? `<details${offOpen ? ' open' : ''} data-det="off" style="margin-top:10px"><summary class="muted" style="cursor:pointer">안 쓰는 혜택 ${offs.length}개 (고르지 않은 옵션)</summary><div style="opacity:.6">${offs.map(i => benHtml(cs.benefits[i], i)).join('')}</div></details>` : ''}
+      <details${optOpen ? ' open' : ''} data-det="opt" style="margin-top:10px"><summary class="muted" style="cursor:pointer">혜택 계산 옵션 (빼는 분류·키워드, 합계 한도)</summary>
+        <div class="field" style="margin-top:8px"><label>혜택 계산에서 빼는 분류</label><div class="muted">${(cs.exCats || []).length ? esc(cs.exCats.join(', ')) : '없음'}</div><div class="chips" style="margin-top:6px">${S.cfg.categories.expense.map(c => `<button class="chip ${(cs.exCats || []).includes(c) ? 'on' : ''}" data-act="cardexcat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>
+        <div class="field"><label>혜택 계산에서 빼는 내용 키워드 (쉼표)</label><input id="cs_exk" value="${esc(cs.exKeywords || '')}" placeholder="예: 티머니, 상품권"></div>
+        <div class="field"><label>모든 혜택 합계 월 한도 (원)</label><input id="cs_tc" inputmode="decimal" value="${esc(cs.totalCap ?? '')}" placeholder="없으면 비움"></div>
+      </details>
+    </div>
+    <div class="card"><h3>카드 기본 설정</h3>
       <div class="grid2">
         <div class="field"><label>실적 기간 시작일</label><input id="cs_sd" inputmode="numeric" value="${esc(cs.perfStartDay || 1)}"><div class="muted">1이면 매월 1일~말일</div></div>
-        <div class="field"><label>결제일</label><input id="cs_pd" inputmode="numeric" value="${esc(cs.payDay || '')}" placeholder="${inferred ? `자동: ${inferred}일` : '예: 14'}"><div class="muted">${inferred ? `비우면 지난 결제 기록 기준 ${inferred}일` : '매달 결제되는 날'}</div></div>
+        <div class="field"><label>결제일</label><input id="cs_pd" inputmode="numeric" value="${esc(cs.payDay || '')}" placeholder="${inferred ? `자동: ${inferred}일` : '예: 14'}"><div class="muted">${inferred ? `비우면 ${inferred}일 (지난 결제 기준)` : '매달 결제되는 날'}</div></div>
       </div>
       ${a.type === 'credit' ? `<div class="field"><label>이용 기간 시작일</label><input id="cs_bs" inputmode="numeric" value="${esc(cs.billStartDay || 1)}"><div class="muted">1이면 전월 1일~말일 사용분이 결제일에 나가요</div></div>` : ''}
       <div class="field"><label>결제 계좌</label><select id="cs_acc"><option value="">선택 안 함</option>${banks.map(b => `<option value="${b.id}" ${cs.payAccount === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
       <div class="field"><label>실적 구간 (원, 쉼표로 여러 개)</label><input id="cs_goals" value="${esc((cs.goals || []).join(', '))}" placeholder="예: 300000, 700000"></div>
     </div>
-    <div class="card"><div class="row between"><h3 style="margin:0">혜택</h3><button class="btn sm sub" data-act="presetpick">혜택 불러오기</button></div>
-      ${cs.preset ? `<div class="muted" style="margin-top:6px">${esc((CARD_PRESETS.find(p => p.id === cs.preset) || {}).name || '')} 기준${(CARD_PRESETS.find(p => p.id === cs.preset) || {}).note ? ` · ${esc(CARD_PRESETS.find(p => p.id === cs.preset).note)}` : ''}</div>` : (sugg && !cs.benefits.length ? `<div class="muted" style="margin-top:6px">추천: ${esc(sugg.name)}</div>` : '')}
-      <div class="field" style="margin-top:8px"><label>혜택 계산에서 빼는 분류</label><div class="chips">${S.cfg.categories.expense.map(c => `<button class="chip ${(cs.exCats || []).includes(c) ? 'on' : ''}" data-act="cardexcat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>
-      <div class="field"><label>혜택 계산에서 빼는 내용 키워드 (쉼표)</label><input id="cs_exk" value="${esc(cs.exKeywords || '')}" placeholder="예: 티머니, 상품권"></div>
-      <div class="field"><label>모든 혜택 합계 월 한도 (원)</label><input id="cs_tc" inputmode="decimal" value="${esc(cs.totalCap ?? '')}" placeholder="없으면 비움"></div>
-    </div>
-    ${groupsHtml()}
-    <div id="benlist">${cs.benefits.map(benHtml).join('')}</div>
-    <button class="btn sub block" data-act="benadd" style="margin-bottom:10px">+ 혜택 추가</button>
     <button class="btn block" data-act="cardsave" data-id="${id}">저장</button>`;
+  };
   const el = openSheet(`${a.name} 설정`, draw);
   const readForm = () => {
     cs.perfStartDay = Math.max(1, Math.min(28, parseInt(el.querySelector('#cs_sd').value, 10) || 1));
@@ -1245,11 +1284,15 @@ function openCardSettings(id) {
       });
     });
   };
-  const redraw = () => { readForm(); el.querySelector('.sheetbody').innerHTML = draw(); };
+  const keepDet = () => { const o = el.querySelector('[data-det=opt]'); if (o) optOpen = o.open; const f = el.querySelector('[data-det=off]'); if (f) offOpen = f.open; };
+  const redraw = () => { readForm(); keepDet(); const b = el.querySelector('.sheetbody'); const st = b.scrollTop; b.innerHTML = draw(); b.scrollTop = st; };
+  el.addEventListener('change', e => { if (e.target.matches('[data-grp]')) redraw(); });
   el._local = {
-    benadd: () => { readForm(); cs.benefits.push({ name: '', type: 'rate', value: null, cap: null, minPerf: null, cats: [], keywords: '' }); el.querySelector('.sheetbody').innerHTML = draw(); },
-    bendel: t => { readForm(); cs.benefits.splice(+t.dataset.i, 1); el.querySelector('.sheetbody').innerHTML = draw(); },
-    cardexcat: t => { readForm(); const v = t.dataset.v; cs.exCats = cs.exCats || []; cs.exCats = cs.exCats.includes(v) ? cs.exCats.filter(x => x !== v) : [...cs.exCats, v]; el.querySelector('.sheetbody').innerHTML = draw(); },
+    bentoggle: t => { if (t.closest('input,select,button:not([data-act=bentoggle])')) return; const i = +t.dataset.i; readForm(); opened.has(i) ? opened.delete(i) : opened.add(i); redraw(); },
+    bencatopen: t => { const i = +t.dataset.i; readForm(); catOpen.has(i) ? catOpen.delete(i) : catOpen.add(i); redraw(); },
+    benadd: () => { readForm(); cs.benefits.push({ name: '', type: 'rate', value: null, cap: null, minPerf: null, cats: [], keywords: '' }); opened.add(cs.benefits.length - 1); redraw(); },
+    bendel: t => { readForm(); const i = +t.dataset.i; if (!confirm(`'${cs.benefits[i].name || '이 혜택'}'을 지울까요?`)) return; cs.benefits.splice(i, 1); opened.clear(); catOpen.clear(); redraw(); },
+    cardexcat: t => { readForm(); const v = t.dataset.v; cs.exCats = cs.exCats || []; cs.exCats = cs.exCats.includes(v) ? cs.exCats.filter(x => x !== v) : [...cs.exCats, v]; optOpen = true; redraw(); },
     presetpick: () => {
       readForm();
       const list = [...CARD_PRESETS].sort((x, y) => (x === sugg ? -1 : y === sugg ? 1 : 0));
@@ -1260,10 +1303,11 @@ function openCardSettings(id) {
         if (cs.benefits.length && !confirm(`지금 혜택 ${cs.benefits.length}개를 지우고 '${p.name}'으로 바꿀까요?`)) return;
         Object.assign(cs, applyPreset(cs, p));
         closeSheet();
+        opened.clear(); catOpen.clear();
         el.querySelector('.sheetbody').innerHTML = draw();
       } };
     },
-    bencat: t => { readForm(); const b = cs.benefits[+t.dataset.i]; b.cats = b.cats || []; const v = t.dataset.v; b.cats = b.cats.includes(v) ? b.cats.filter(x => x !== v) : [...b.cats, v]; el.querySelector('.sheetbody').innerHTML = draw(); },
+    bencat: t => { readForm(); const b = cs.benefits[+t.dataset.i]; b.cats = b.cats || []; const v = t.dataset.v; b.cats = b.cats.includes(v) ? b.cats.filter(x => x !== v) : [...b.cats, v]; redraw(); },
     cardsave: async () => {
       readForm();
       const asset = S.cfg.assets.find(x => x.id === id);
@@ -1274,7 +1318,6 @@ function openCardSettings(id) {
       toast('저장했어요');
     },
   };
-  void redraw;
 }
 
 function openCardDiscount(id) {
