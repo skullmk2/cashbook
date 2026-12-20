@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=19';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=19';
+import * as C from './core.js?v=20';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=20';
 
 const { won, esc, pad, rid } = C;
 
@@ -1177,7 +1177,7 @@ function openCardSettings(id) {
   const catOpen = new Set(); // 분류 칩 펼친 혜택
   let optOpen = false, offOpen = false;
   const wonS = v => won(Number(v) || 0);
-  const kr = v => { v = Number(v) || 0; return v >= 10000 && v % 10000 === 0 ? `${v / 10000}만` : v >= 1000 && v % 1000 === 0 ? `${v / 1000}천` : won(v); };
+  const kr = v => { v = Number(v) || 0; return v >= 10000 && v % 10000 === 0 ? `${v / 10000}만` : v >= 1000 && v < 10000 && v % 1000 === 0 ? `${v / 1000}천` : won(v); };
   const benSummary = b => {
     const kw = (b.kind || 'discount') === 'point' ? '적립' : (b.kind === 'perk' ? '' : '할인');
     const parts = [];
