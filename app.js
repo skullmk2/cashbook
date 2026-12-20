@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=25';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=25';
+import * as C from './core.js?v=26';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=26';
 
 const { won, esc, pad, rid } = C;
 
@@ -1630,7 +1630,7 @@ function openEntry(tx, preset = {}) {
       if (r.cap) v = Math.max(0, Math.min(v, r.cap - r.amt));
       return v;
     };
-    const chip = (name, label, sub, dim) => `<button class="chip benchip ${sel === name || (!sel && name === '-' && touched.ben) ? 'on' : ''}" style="${dim ? 'opacity:.5' : ''}" data-act="e_ben" data-v="${esc(name)}">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
+    const chip = (name, label, sub, dim) => `<button class="chip benchip ${sel === name || (!sel && name === '-' && touched.ben) ? 'on' : ''}" style="${dim && sel !== name ? 'opacity:.5' : ''}" data-act="e_ben" data-v="${esc(name)}">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
     const selRow = rows.find(r => r.b.name === sel) || (sel === '-' || !sel ? base : null);
     const ex = expect(selRow);
     const kindWord = selRow && selRow.kind === 'point' ? '적립' : '할인';
@@ -1641,6 +1641,26 @@ function openEntry(tx, preset = {}) {
     return `<div class="erow" style="display:block;padding-top:10px;padding-bottom:10px"><div class="row between"><span class="elabel">혜택</span><span class="muted" style="font-size:12px">${touched.ben ? '직접 고름' : sel ? '내용 보고 자동으로 고름' : '골라주세요'}</span></div>
       <div class="chips" style="margin-top:8px">${rows.map(r => chip(r.b.name, r.b.name, left(r), !r.active || left(r) === '다 씀')).join('')}${chip('-', base ? base.b.name : '혜택 없음', base ? left(base) : '', false)}</div>
       ${note ? `<div class="muted" style="margin-top:6px">${esc(note)}</div>` : ''}</div>`;
+  };
+  const pfHtml = () => {
+    if (f.k !== 'e') return '';
+    const a = S.amap.get(f.a);
+    if (!a || !['credit', 'check'].includes(a.type)) return '';
+    const mode = (f.tags || []).includes('실적제외') ? 'out' : f.pf === 'in' ? 'in' : 'auto';
+    let note = '';
+    if (mode === 'out') note = '이 결제는 실적에서 빼요';
+    else if (mode === 'in') note = '카드 기준과 상관없이 실적에 넣어요';
+    else if (editing) {
+      const cs = a.card || {};
+      const per = C.periodOf(f.t.slice(0, 10), cs.perfStartDay || 1);
+      const st = C.cardPerformance(S.all, a, per);
+      const ex = st.excluded.find(x => x.r.id === tx.id);
+      note = ex ? `카드 기준으로 실적에서 빠질 것 같아요 · ${ex.reason}` : '지금은 실적에 들어가요';
+    } else note = '저장하면 카드 기준대로 자동으로 정해져요';
+    const b = (v, label) => `<button class="${mode === v ? 'on' : ''}" data-act="e_pf" data-v="${v}">${label}</button>`;
+    return `<div class="erow" style="display:block;padding-top:10px;padding-bottom:10px"><div class="row between" style="gap:10px"><span class="elabel">실적</span>
+      <div class="seg" style="flex:1;max-width:240px">${b('auto', '자동')}${b('out', '빼기')}${b('in', '넣기')}</div></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">${esc(note)}</div></div>`;
   };
   const line = (key, label, valueHtml, act, extra = '') => `<div class="erow ${panel === key ? 'on' : ''}" data-act="${act}" style="${panel === key ? `--ac:${accent()}` : ''}"><span class="elabel">${label}</span><span class="eval">${valueHtml}</span>${extra}</div>`;
   const draw = () => {
@@ -1659,6 +1679,7 @@ function openEntry(tx, preset = {}) {
       <div id="e_sug" class="sugbox"></div>
       ${showX ? `<div class="erow"><span class="elabel">메모</span><input id="e_x" class="einput" value="${esc(f.x || '')}" placeholder="추가로 적어둘 것"></div>` : ''}
       <div id="e_benbox">${benHtml()}</div>
+      ${pfHtml()}
     </div>
     <div class="row" style="gap:8px;margin:12px 0;flex-wrap:wrap"><button class="chip ghost" data-act="e_open_tag">+ 태그</button>${tagChips}</div>
     ${panel ? '' : `
@@ -1774,6 +1795,7 @@ function openEntry(tx, preset = {}) {
     if (f.m) rec.m = f.m;
     if (f.tags && f.tags.length) rec.tags = f.tags;
     if (f.x) rec.x = f.x;
+    if (f.pf === 'in' && !(rec.tags || []).includes('실적제외')) rec.pf = 'in';
     if (touched.ben && f.ben && benCard()) rec.ben = f.ben;
     S.lastAsset = f.a;
     const recs = buildRecords(rec);
@@ -1841,6 +1863,15 @@ function openEntry(tx, preset = {}) {
     e_cat: t => { f.c = t.dataset.v; touched.c = true; next(); },
     e_asset: t => { if (f.a !== t.dataset.v) { touched.ben = false; f.ben = null; } f.a = t.dataset.v; touched.a = true; next(); },
     e_to: t => { f.to = t.dataset.v; next(); },
+    e_pf: t => {
+      readText();
+      const v = t.dataset.v;
+      f.tags = (f.tags || []).filter(x => x !== '실적제외');
+      delete f.pf;
+      if (v === 'out') f.tags.push('실적제외');
+      if (v === 'in') f.pf = 'in';
+      redraw();
+    },
     e_untag: t => { readText(); f.tags = (f.tags || []).filter(x => x !== t.dataset.v); redraw(); },
     e_tag: t => { const v = t.dataset.v; f.tags = (f.tags || []).includes(v) ? f.tags.filter(x => x !== v) : [...(f.tags || []), v]; redraw(); },
     e_newtag: () => { const v = (prompt('태그 이름') || '').trim(); if (v && !(f.tags || []).includes(v)) f.tags = [...(f.tags || []), v]; redraw(); },
