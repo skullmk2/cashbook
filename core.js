@@ -407,6 +407,38 @@ export function buildMemoIndex(listDesc) {
   return m;
 }
 
+// 내용 자동완성용: 내용별 횟수·최근 기록 (listDesc = 최신순)
+export function buildMemoStats(listDesc) {
+  const m = new Map();
+  for (const r of listDesc) {
+    if (!r.m || r.k === 'adj') continue;
+    const key = r.m.trim();
+    if (!key) continue;
+    const o = m.get(key);
+    if (o) { o.n++; continue; }
+    m.set(key, { m: key, n: 1, t: r.t, k: r.k, c: r.c, a: r.a, to: r.to, amt: r.amt });
+  }
+  return [...m.values()];
+}
+export function suggestMemos(stats, q, kind, limit = 6) {
+  q = String(q || '').trim().toLowerCase();
+  if (!q) return [];
+  const now = Date.now();
+  const out = [];
+  for (const o of stats) {
+    if (kind && o.k !== kind) continue;
+    const low = o.m.toLowerCase();
+    if (low === q) continue;
+    const pos = low.indexOf(q);
+    if (pos < 0) continue;
+    const days = Math.max(0, (now - new Date(o.t.slice(0, 10)).getTime()) / 86400000);
+    const score = (pos === 0 ? 3 : 0) + Math.log2(1 + o.n) - days / 365;
+    out.push({ o, score });
+  }
+  out.sort((x, y) => y.score - x.score);
+  return out.slice(0, limit).map(x => x.o);
+}
+
 export function toCSV(list, assetName) {
   const q = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
   const lines = [['일시', '구분', '금액', '자산', '받는자산', '분류', '내용', '태그', '메모'].map(q).join(',')];

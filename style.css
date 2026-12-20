@@ -322,3 +322,9 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .chip.benchip.on small { color: inherit; opacity: .85; }
 .dayadd { display: inline-block; margin-left: 4px; width: 20px; height: 20px; line-height: 20px; text-align: center; border-radius: 50%; background: var(--line); color: var(--sub); font-size: 13px; }
 .dayhead[data-act]:active { background: var(--line); }
+.sugbox:empty { display: none; }
+.sugbox { margin: 0 -4px; border-top: 1px solid var(--line); max-height: 280px; overflow-y: auto; }
+.sugrow { display: flex; flex-direction: column; padding: 9px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.sugrow:active { background: var(--line); }
+.sugrow .sugm { font-size: 15px; color: var(--text); }
+.sugrow .sugs { font-size: 12px; color: var(--sub); margin-top: 2px; }

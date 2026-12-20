@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=21';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=21';
+import * as C from './core.js?v=22';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=22';
 
 const { won, esc, pad, rid } = C;
 
@@ -98,6 +98,7 @@ function rebuild() {
   S.amap = new Map(S.cfg.assets.map(a => [a.id, a]));
   S.bal = C.computeBalances(arr, S.cfg.assets);
   S.memoIdx = C.buildMemoIndex(arr.slice(0, 5000));
+  S.memoStats = C.buildMemoStats(arr);
 }
 
 async function saveCfg() {
@@ -270,7 +271,7 @@ function txRow(r, opts = {}) {
   if (r.k === 'i') sign = '+';
   const amtStr = r.k === 'adj' ? (r.amt > 0 ? '+' : '') + won(r.amt) : sign + won(r.amt);
   const time = opts.showDate ? r.t.slice(2, 10).replace(/-/g, '.') + ' ' : '';
-  const hm = r.t.length > 10 ? r.t.slice(11, 16) : '';
+  const hm = S.cfg.showTime && r.t.length > 10 ? r.t.slice(11, 16) : '';
   const tags = (r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('');
   const ex = S.cfg.statsExclude.includes(r.c) ? '<span class="tag" style="background:var(--line);color:var(--sub)">통계제외</span>' : '';
   const ch = (r.k === 't' || r.k === 'adj') ? '↔' : esc(Array.from((r.c || '?').replace(/[^\p{L}\p{N}\p{Extended_Pictographic}]/gu, ''))[0] || '·');
@@ -1356,6 +1357,8 @@ function viewMore() {
         <div class="seg"><button class="${(S.cfg.assetMode || 'month') === 'month' ? 'on' : ''}" data-act="assetmode" data-v="month">그 달 기준</button><button class="${S.cfg.assetMode === 'cum' ? 'on' : ''}" data-act="assetmode" data-v="cum">누적 잔액</button></div></div>
       <div class="row between"><span>앱을 열면 처음 보이는 화면</span>
         <select id="starttab" style="width:auto">${TABS.filter(t => t[0] !== 'more').map(([k, , n]) => `<option value="${k}" ${st === k ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="row between" style="margin-top:10px"><span>내역에 시간 보이기</span>
+        <select id="showtime" style="width:auto"><option value="">숨김</option><option value="1" ${S.cfg.showTime ? 'selected' : ''}>보임</option></select></div>
     </div>
     <div class="card">
       <div class="muted">${esc(S.user.email || '')}</div>
@@ -1523,7 +1526,7 @@ function openEntry(tx, preset = {}) {
   let panel = null; // 'amt' | 'cat' | 'asset' | 'to' | 'date' | 'tag' | 'rep' | null
   let showX = !!f.x;
   const isTr = () => f.k === 't';
-  const fmtDate = t => { const d = C.parseDate(t); return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}. (${C.DOW[d.getDay()]})${t.length > 10 ? ' ' + t.slice(11, 16) : ''}`; };
+  const fmtDate = t => { const d = C.parseDate(t); return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}. (${C.DOW[d.getDay()]})${S.cfg.showTime && t.length > 10 ? ' ' + t.slice(11, 16) : ''}`; };
   const amtDisp = () => {
     if (f.amt === '') return '';
     const v = C.evalAmount(f.amt);
@@ -1552,7 +1555,8 @@ function openEntry(tx, preset = {}) {
       const y = C.parseDate(C.todayStr()); y.setDate(y.getDate() - 1);
       return `<div class="phead"><span>날짜</span><button class="iconbtn" data-act="e_close">✕</button></div>
         <div style="padding:12px">
-          <div class="grid2"><input id="e_date" type="date" value="${d}"><input id="e_time" type="time" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></div>
+          ${S.cfg.showTime ? `<div class="grid2"><input id="e_date" type="date" value="${d}"><input id="e_time" type="time" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></div>`
+            : `<input id="e_date" type="date" value="${d}"><details style="margin-top:8px"><summary class="muted" style="cursor:pointer">시간 바꾸기 (같은 날 순서용)</summary><input id="e_time" type="time" style="margin-top:6px" value="${f.t.length > 10 ? f.t.slice(11, 16) : ''}"></details>`}
           <div class="row" style="gap:8px;margin-top:10px"><button class="btn sm sub" data-act="e_day" data-v="${C.todayStr()}">오늘</button><button class="btn sm sub" data-act="e_day" data-v="${C.ymd(y)}">어제</button><span class="grow"></span><button class="btn sm" data-act="e_close">확인</button></div>
         </div>`;
     }
@@ -1634,7 +1638,8 @@ function openEntry(tx, preset = {}) {
       ${isTr() ? '' : line('cat', '분류', f.c ? esc(f.c) : '<span class="ph">선택</span>', 'e_open_cat')}
       ${line('asset', isTr() ? '출금' : '자산', f.a ? esc(assetName(f.a)) : '<span class="ph">선택</span>', 'e_open_asset')}
       ${isTr() ? line('to', '입금', f.to ? esc(assetName(f.to)) : '<span class="ph">선택</span>', 'e_open_to') : ''}
-      <div class="erow"><span class="elabel">내용</span><input id="e_memo" class="einput" list="memolist" value="${esc(f.m || '')}" autocomplete="off" placeholder=""><button class="iconbtn" data-act="e_togx" title="메모">${showX ? '🗒' : '❕'}</button></div>
+      <div class="erow"><span class="elabel">내용</span><input id="e_memo" class="einput" value="${esc(f.m || '')}" autocomplete="off" autocorrect="off" placeholder=""><button class="iconbtn" data-act="e_togx" title="메모">${showX ? '🗒' : '❕'}</button></div>
+      <div id="e_sug" class="sugbox"></div>
       ${showX ? `<div class="erow"><span class="elabel">메모</span><input id="e_x" class="einput" value="${esc(f.x || '')}" placeholder="추가로 적어둘 것"></div>` : ''}
       <div id="e_benbox">${benHtml()}</div>
     </div>
@@ -1647,7 +1652,6 @@ function openEntry(tx, preset = {}) {
       </div>
       ${editing && tx.src && tx.src !== 'app' ? `<div class="muted" style="text-align:center;margin-top:8px">가져온 기록 (${{ weple: '위플가계부', ventoy: '벤토이', pyeon: '편한가계부', bank: '엑셀 가져오기' }[tx.src] || tx.src})</div>` : ''}`}
     <div style="height:${panel ? 330 : 20}px"></div>
-    <datalist id="memolist">${[...S.memoIdx.keys()].slice(0, 400).map(m => `<option value="${esc(m)}">`).join('')}</datalist>
     ${panel ? `<div class="epanel">${panelHtml()}</div>` : ''}`;
   };
   const title = () => editing ? `${KTITLE[f.k]} 수정` : KTITLE[f.k];
@@ -1662,7 +1666,35 @@ function openEntry(tx, preset = {}) {
     const m = el.querySelector('#e_memo');
     if (!m) return;
     m.addEventListener('focus', () => { if (panel) { readText(); panel = null; redraw(true); } });
-    m.addEventListener('input', () => { if (touched.ben) return; f.m = m.value.trim(); const box = el.querySelector('#e_benbox'); if (box) box.innerHTML = benHtml(); });
+    const sug = el.querySelector('#e_sug');
+    let sugList = [];
+    const showSug = () => {
+      sugList = C.suggestMemos(S.memoStats || [], m.value, f.k);
+      if (!sug) return;
+      sug.innerHTML = sugList.map((o, i) => `<div class="sugrow" data-i="${i}"><span class="sugm">${esc(o.m)}</span><span class="sugs">${esc([o.c, S.amap.get(o.a) ? S.amap.get(o.a).name : '', o.amt ? won(o.amt) + '원' : ''].filter(Boolean).join(' · '))}</span></div>`).join('');
+    };
+    const pickSug = o => {
+      readText();
+      f.m = o.m;
+      if (!touched.c && o.c && o.k === f.k) f.c = o.c;
+      if (!touched.a && o.a && S.amap.get(o.a) && !S.amap.get(o.a).closed) f.a = o.a;
+      if (f.k === 't' && o.to && !f.to) f.to = o.to;
+      if ((f.amt === '' || f.amt == null) && o.amt) f.amt = String(o.amt);
+      redraw();
+    };
+    if (sug) sug.addEventListener('pointerdown', e => {
+      const row = e.target.closest('.sugrow');
+      if (!row) return;
+      e.preventDefault();
+      const o = sugList[+row.dataset.i];
+      if (o) pickSug(o);
+    });
+    m.addEventListener('blur', () => setTimeout(() => { if (sug && document.activeElement !== m) sug.innerHTML = ''; }, 200));
+    m.addEventListener('input', () => {
+      showSug();
+      if (touched.ben) return;
+      f.m = m.value.trim(); const box = el.querySelector('#e_benbox'); if (box) box.innerHTML = benHtml();
+    });
     m.addEventListener('change', e => {
       const hit = S.memoIdx.get(e.target.value.trim());
       if (!hit) return;
@@ -2461,6 +2493,7 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('change', async e => {
   if (e.target.id === 'starttab') { S.cfg.startTab = e.target.value; await saveCfg(); toast('저장했어요'); }
+  if (e.target.id === 'showtime') { S.cfg.showTime = !!e.target.value; await saveCfg(); render(); toast('저장했어요'); }
 });
 
 // live 시트 래퍼: 마지막에 연 시트를 반환
