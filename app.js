@@ -2,10 +2,10 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebas
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch,
+  collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=28';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=28';
+import * as C from './core.js?v=29';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=29';
 
 const { won, esc, pad, rid } = C;
 
@@ -101,8 +101,47 @@ function rebuild() {
   S.memoStats = C.buildMemoStats(arr);
 }
 
+// 설정 저장: 다른 기기에서 바뀐 내용을 덮어쓰지 않도록, 내가 바꾼 부분만 서버 최신본에 합쳐서 저장
+const jclone = o => JSON.parse(JSON.stringify(o ?? null));
+const jsame = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
+function mergeCfg(base, local, server) {
+  if (!server || !base) return local;
+  const out = { ...server };
+  for (const k of new Set([...Object.keys(local), ...Object.keys(base)])) {
+    if (k === 'assets') continue;
+    if (!jsame(local[k], base[k])) { if (local[k] === undefined) delete out[k]; else out[k] = local[k]; }
+  }
+  const bm = new Map((base.assets || []).map(a => [a.id, a]));
+  const sm = new Map((server.assets || []).map(a => [a.id, a]));
+  const res = [], seen = new Set();
+  for (const la of local.assets || []) {
+    seen.add(la.id);
+    const ba = bm.get(la.id), sa = sm.get(la.id);
+    res.push(ba && sa && jsame(la, ba) ? sa : la); // 내가 안 바꾼 자산은 서버 것
+  }
+  for (const sa of server.assets || []) if (!seen.has(sa.id) && !bm.has(sa.id)) res.push(sa); // 다른 기기에서 추가된 자산
+  out.assets = res;
+  return out;
+}
 async function saveCfg() {
-  await setDoc(cfgRef(), S.cfg);
+  const local = jclone(S.cfg);
+  const base = S.cfgBase ? jclone(S.cfgBase) : null;
+  try {
+    let merged = local;
+    await runTransaction(db, async tr => {
+      const snap = await tr.get(cfgRef());
+      merged = mergeCfg(base, local, snap.exists() ? snap.data() : null);
+      tr.set(cfgRef(), merged);
+    });
+    S.cfg = Object.assign(defaultCfg(), jclone(merged));
+    S.cfgBase = jclone(merged);
+  } catch (e) {
+    // 오프라인 등: 바꾼 항목만 저장
+    console.warn('설정 합쳐 저장 실패, 바꾼 항목만 저장', e);
+    const part = {};
+    for (const k of Object.keys(local)) if (!base || !jsame(local[k], base[k])) part[k] = local[k];
+    if (Object.keys(part).length) await setDoc(cfgRef(), part, { merge: true });
+  }
 }
 
 // 거래 저장/삭제 (월 문서 단위)
@@ -191,10 +230,14 @@ onAuthStateChanged(auth, user => {
   if (!user) { renderLogin(); return; }
   S.cfgLoaded = false; S.monthsLoaded = false; S.months = new Map();
   app.innerHTML = '<div class="login"><div class="muted">불러오는 중…</div></div>';
-  S.unsub.push(onSnapshot(cfgRef(), snap => {
+  S.unsub.push(onSnapshot(cfgRef(), { includeMetadataChanges: true }, snap => {
     if (snap.exists()) {
-      S.cfg = Object.assign(defaultCfg(), snap.data());
-      if (upgradePresets(S.cfg)) saveCfg().catch(console.error);
+      const data = snap.data();
+      S.cfgBase = jclone(data);
+      S.cfg = Object.assign(defaultCfg(), data);
+      S.cfgFresh = !snap.metadata.fromCache;
+      // 예전 혜택 기준 업데이트: 화면엔 바로 쓰고, 저장은 서버 최신본을 받은 뒤에만
+      if (upgradePresets(S.cfg) && S.cfgFresh && !snap.metadata.hasPendingWrites) saveCfg().catch(console.error);
     } else if (snap.metadata.fromCache) {
       return; // 서버 응답을 기다림 (새 기기에서 기존 설정을 덮어쓰지 않도록)
     } else if (!S.cfgLoaded) {
