@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=30';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=30';
+import * as C from './core.js?v=31';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=31';
 
 const { won, esc, pad, rid } = C;
 
@@ -101,6 +101,16 @@ function rebuild() {
   S.memoStats = C.buildMemoStats(arr);
 }
 
+// 지출 분류 순서를 편한가계부 순서로 한 번 맞춤
+const CAT_ORDER_1 = '식비,회사 점심,카페,기타,교통/차량,문화생활,마트/편의점,패션/미용,생활용품,정기결제,주거/통신,😝,교육,경조사/회비,부모님,간식,도서,상품권,엄마생활비,할부금,숙박,오차수정,모바일,통신비,자금관리,보험료,적금,의료,가전제품,전자기기,연회비,쇼핑,게임,여행,건강'.split(',');
+function reorderCats(cfg) {
+  if (cfg.catOrderV >= 1 || !cfg.categories || !Array.isArray(cfg.categories.expense)) return false;
+  const cur = cfg.categories.expense;
+  const pos = c => { const i = CAT_ORDER_1.indexOf(c); return i < 0 ? 1000 + cur.indexOf(c) : i; };
+  cfg.categories = { ...cfg.categories, expense: [...cur].sort((x, y) => pos(x) - pos(y)) };
+  cfg.catOrderV = 1;
+  return true;
+}
 // 설정 저장: 다른 기기에서 바뀐 내용을 덮어쓰지 않도록, 내가 바꾼 부분만 서버 최신본에 합쳐서 저장
 const jclone = o => JSON.parse(JSON.stringify(o ?? null));
 const jsame = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
@@ -237,7 +247,8 @@ onAuthStateChanged(auth, user => {
       S.cfg = Object.assign(defaultCfg(), data);
       S.cfgFresh = !snap.metadata.fromCache;
       // 예전 혜택 기준 업데이트: 화면엔 바로 쓰고, 저장은 서버 최신본을 받은 뒤에만
-      if (upgradePresets(S.cfg) && S.cfgFresh && !snap.metadata.hasPendingWrites) saveCfg().catch(console.error);
+      const up1 = upgradePresets(S.cfg), up2 = reorderCats(S.cfg);
+      if ((up1 || up2) && S.cfgFresh && !snap.metadata.hasPendingWrites) saveCfg().catch(console.error);
     } else if (snap.metadata.fromCache) {
       return; // 서버 응답을 기다림 (새 기기에서 기존 설정을 덮어쓰지 않도록)
     } else if (!S.cfgLoaded) {
