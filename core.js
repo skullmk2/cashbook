@@ -423,7 +423,6 @@ export function buildMemoStats(listDesc) {
 export function suggestMemos(stats, q, kind, limit = 6) {
   q = String(q || '').trim().toLowerCase();
   if (!q) return [];
-  const now = Date.now();
   const out = [];
   for (const o of stats) {
     if (kind && o.k !== kind) continue;
@@ -431,11 +430,10 @@ export function suggestMemos(stats, q, kind, limit = 6) {
     if (low === q) continue;
     const pos = low.indexOf(q);
     if (pos < 0) continue;
-    const days = Math.max(0, (now - new Date(o.t.slice(0, 10)).getTime()) / 86400000);
-    const score = (pos === 0 ? 3 : 0) + Math.log2(1 + o.n) - days / 365;
-    out.push({ o, score });
+    out.push({ o, pre: pos === 0 ? 1 : 0 });
   }
-  out.sort((x, y) => y.score - x.score);
+  // 앞글자가 맞는 것 먼저, 그다음 최근에 쓴 순
+  out.sort((x, y) => (y.pre - x.pre) || (x.o.t < y.o.t ? 1 : x.o.t > y.o.t ? -1 : 0));
   return out.slice(0, limit).map(x => x.o);
 }
 

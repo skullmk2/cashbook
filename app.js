@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=31';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=31';
+import * as C from './core.js?v=32';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=32';
 
 const { won, esc, pad, rid } = C;
 
@@ -1577,7 +1577,7 @@ function openEntry(tx, preset = {}) {
   const editing = !!tx;
   const f = tx ? JSON.parse(JSON.stringify(tx)) : {
     id: rid(), k: preset.k || 'e', amt: preset.amt ?? '', a: preset.a ?? (S.lastAsset || (activeAssets()[0] || {}).id), to: preset.to || '',
-    c: preset.c ?? '', m: preset.m || '', tags: preset.tags ? [...preset.tags] : [], x: '',
+    c: preset.c ?? '', m: preset.m || '', tags: preset.tags ? [...preset.tags] : [], x: preset.x || '',
     t: preset.t || `${S.listMode === 'cal' && S.selDay ? S.selDay : C.todayStr()} ${C.nowTime()}`, src: 'app',
   };
   f.amt = f.amt === '' || f.amt == null ? '' : String(f.amt);
@@ -1744,9 +1744,7 @@ function openEntry(tx, preset = {}) {
     ${panel ? '' : `
       <button class="btn block" data-act="esave">${editing ? '수정 저장' : '저장'}</button>
       ${!editing ? '<button class="btn sub block" data-act="esavenext" style="margin-top:8px">저장하고 계속 입력</button>' : ''}
-      <div class="row" style="gap:12px;margin-top:12px;justify-content:center;flex-wrap:wrap">
-        ${editing ? '<button class="link" data-act="ecopy">복사해서 새로 입력</button><button class="link exp" data-act="edel">삭제</button>' : ''}
-      </div>
+      ${editing ? `<div class="eacts"><button class="btn sub" data-act="edel">🗑 삭제</button><button class="btn sub" data-act="ecopy">📋 복사하기</button><button class="btn sub" data-act="efavadd">☆ 자주사용</button></div>` : ''}
       ${editing && tx.src && tx.src !== 'app' ? `<div class="muted" style="text-align:center;margin-top:8px">가져온 기록 (${{ weple: '위플가계부', ventoy: '벤토이', pyeon: '편한가계부', bank: '엑셀 가져오기' }[tx.src] || tx.src})</div>` : ''}`}
     <div style="height:${panel === 'date' ? 400 : panel ? 330 : 20}px"></div>
     ${panel ? `<div class="epanel">${panelHtml()}</div>` : ''}`;
@@ -1958,7 +1956,32 @@ function openEntry(tx, preset = {}) {
         fv_add: async () => { const amt = C.evalAmount(f.amt); S.cfg.favorites = [...favs, { k: f.k, c: f.c || null, a: f.a || null, to: f.to || null, m: f.m || '', tags: f.tags || [], amt: Number.isFinite(amt) && amt ? amt : null }]; await saveCfg(); closeSheet(); toast('자주 쓰는 내역에 추가했어요'); },
       };
     },
-    ecopy: () => { readText(); closeSheet(); openEntry(null, { k: f.k, a: f.a, to: f.to, c: f.c, m: f.m, amt: C.evalAmount(f.amt), tags: f.tags }); },
+    ecopy: () => {
+      readText();
+      let mode = 'today';
+      try { mode = localStorage.getItem('cb_copyMode') || 'today'; } catch (e) { /* 무시 */ }
+      const opt = (v, label) => `<div class="catrow row copyopt" data-act="cp_pick" data-v="${v}" style="cursor:pointer"><div class="grow" style="${mode === v ? 'color:var(--exp);font-weight:600' : ''}">${label}</div>${mode === v ? '<span style="color:var(--exp)">✓</span>' : ''}</div>`;
+      const sh = openSheet('복사하기', () => `<div class="card">${opt('today', '오늘 날짜로 복사')}${opt('orig', '작성한 날짜로 복사')}</div>
+        <button class="btn block" data-act="cp_ok">확인</button>`);
+      sh._local = {
+        cp_pick: t => { mode = t.dataset.v; try { localStorage.setItem('cb_copyMode', mode); } catch (e) { /* 무시 */ } sh.querySelector('.sheetbody').innerHTML = sh._draw(); },
+        cp_ok: () => {
+          const pre = { k: f.k, a: f.a, to: f.to, c: f.c, m: f.m, x: f.x, amt: C.evalAmount(f.amt), tags: (f.tags || []).filter(t => t !== '실적제외') };
+          if (mode === 'orig') pre.t = f.t;
+          closeSheet(); closeSheet();
+          setTimeout(() => openEntry(null, pre), 150); // 뒤로가기 처리가 끝난 뒤에 열기
+        },
+      };
+    },
+    efavadd: async () => {
+      readText();
+      const amt = C.evalAmount(f.amt);
+      const favs = S.cfg.favorites || [];
+      if (favs.some(x => x.k === f.k && (x.m || '') === (f.m || '') && (x.c || null) === (f.c || null) && (x.a || null) === (f.a || null))) { toast('이미 자주 쓰는 내역에 있어요'); return; }
+      S.cfg.favorites = [...favs, { k: f.k, c: f.c || null, a: f.a || null, to: f.to || null, m: f.m || '', tags: f.tags || [], amt: Number.isFinite(amt) && amt ? amt : null }];
+      await saveCfg();
+      toast('자주 쓰는 내역에 추가했어요 (⭐에서 불러와요)');
+    },
     edel: async () => { if (!confirm('이 기록을 삭제할까요?')) return; closeSheet(); await saveTx(null, tx); toast('삭제했어요'); },
     esave: () => save(false),
     esavenext: () => save(true),
@@ -2542,10 +2565,10 @@ function closeSheet(fromPop) {
   last.remove();
   if (!sheets.children.length) document.body.style.overflow = '';
   syncTabs();
-  if (!fromPop) { S._skipPop = true; history.back(); }
+  if (!fromPop) { S._skipPop = (S._skipPop || 0) + 1; history.back(); }
 }
 window.addEventListener('popstate', () => {
-  if (S._skipPop) { S._skipPop = false; return; }
+  if (S._skipPop) { S._skipPop--; return; }
   if (sheets.children.length) closeSheet(true);
 });
 // 입력 화면이 열려 있을 때만 하단 탭을 숨김 (편한가계부처럼)
