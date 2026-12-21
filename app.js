@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=29';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=29';
+import * as C from './core.js?v=30';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=30';
 
 const { won, esc, pad, rid } = C;
 
@@ -260,7 +260,7 @@ onAuthStateChanged(auth, user => {
 });
 
 // ---------------- 화면 틀 ----------------
-const TABS = [['list', '📒', '내역'], ['stats', '📊', '통계'], ['assets', '🏦', '자산'], ['cards', '💳', '카드'], ['more', '⋯', '더보기']];
+const TABS = [['list', '📒', '내역'], ['stats', '📊', '통계'], ['cards', '💳', '카드'], ['assets', '🏦', '자산'], ['more', '⋯', '더보기']];
 function ensureChrome() {
   if (!document.querySelector('.tabs')) {
     const nav = document.createElement('nav');
