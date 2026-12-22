@@ -11,6 +11,7 @@
   --tr: #8a94a3;
   --warn: #f0a020;
   --ok: #1e9e62;
+  --ok-soft: #e4f5ec;
   --radius: 14px;
   --shadow: 0 1px 3px rgba(0, 0, 0, .06);
   --tabh: 60px;
@@ -25,6 +26,8 @@
     --line: #2a2f37;
     --accent: #5b8cff;
     --accent-soft: #1f2a44;
+    --ok: #3cc488;
+    --ok-soft: #173326;
     --exp: #ff6b61;
     --inc: #6f9bff;
     --tr: #8a94a3;
@@ -345,3 +348,18 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .eacts .btn { padding: 12px 4px; white-space: nowrap; }
 .stalebar{position:sticky;top:0;z-index:30;background:#fff4e5;color:#8a4b00;padding:10px 14px;font-size:14px;display:flex;gap:8px;align-items:center;justify-content:space-between;border-bottom:1px solid #f3d2a2}
 .stalebar .btn{flex:none}
+/* 카드 탭: 칸 + 색 */
+.ccard { cursor: pointer; }
+.ccard .cname { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ccard .num.exp { font-size: 16px; }
+.ctile { border-radius: 10px; padding: 9px 11px; margin-top: 10px; font-size: 14px; }
+.ctile .cbsub { font-size: 12px; opacity: .85; margin-top: 3px; }
+.ctile .cbig { font-size: 17px; font-weight: 600; margin-top: 2px; }
+.ctile.blue { background: var(--accent-soft); color: var(--accent); }
+.ctile.ok { background: var(--ok-soft); color: var(--ok); }
+.ctile.gray { background: var(--bg); color: var(--text); }
+.ctile.gray .cbsub { color: var(--sub); opacity: 1; }
+.cbar { height: 6px; border-radius: 3px; background: var(--card); margin-top: 7px; overflow: hidden; }
+.cbar > i { display: block; height: 100%; border-radius: 3px; background: currentColor; }
+.cgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.cgrid .ctile { margin-top: 8px; }

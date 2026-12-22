@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=38';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=38';
+import * as C from './core.js?v=39';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=39';
 
 const { won, esc, pad, rid } = C;
 
@@ -63,7 +63,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 38, APP_DATE = '2026-12-22';
+const APP_VER = 39, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 
 function defaultCfg() {
@@ -1164,27 +1164,50 @@ function viewCards() {
   const blocks = cards.map(a => {
     const i = cardInfo(a);
     const goals = (i.cs.goals || []).map(Number).filter(Boolean).sort((x, y) => x - y);
-    const goal = goals.find(g => g > i.perfCur) || goals[goals.length - 1] || 0;
-    const pct = goal ? Math.min(100, i.perfCur / goal * 100) : 0;
     const reached = goals.filter(g => i.perfCur >= g).length;
+    const next = goals.find(g => g > i.perfCur);
+    const first = goals[0] || 0;
+    const done = goals.length && i.perfCur >= first;
     const bills = a.type === 'credit' ? C.cardBills(S.all, a) : null;
-    return `<div class="card">
-      <div class="row between"><div class="row"><b>${esc(a.name)}</b><span class="muted">${C.typeName(a.type)}</span></div><button class="link" data-act="cardset" data-id="${a.id}">설정</button></div>
-      <div class="row between" style="margin-top:10px"><span class="muted">이번 이용 (${fmtP(i.cur)})</span><span class="num">${won(i.pCur.total + i.pCur.excluded.reduce((s, x) => s + x.r.amt, 0))}</span></div>
-      <div class="row between" style="margin-top:4px"><span class="muted">그중 실적</span><span class="num"><b>${won(i.perfCur)}</b>${goal ? ` / ${won(goal)}` : ''}</span></div>
-      ${goal ? `<div class="bar" style="margin-top:6px"><i style="width:${pct}%;background:${i.perfCur >= goal ? 'var(--ok)' : 'var(--accent)'}"></i></div>
-        <div class="muted" style="margin-top:4px">${i.perfCur >= goal ? '실적 달성 ✓' : `${won(goal - i.perfCur)}원 더 쓰면 ${reached + 1}구간 달성`}</div>` : '<div class="muted" style="margin-top:4px">실적 기준을 설정하면 진행률이 보여요</div>'}
-      <div class="row between" style="margin-top:8px"><span class="muted">지난 실적 (${fmtP(i.prev)})</span><span class="num">${won(i.perfPrev)}</span></div>
-      ${hasKind(i.cs, 'discount') ? `<div class="row between" style="margin-top:8px"><span class="muted">예상 할인 · 이번 / 지난</span><span class="num"><b>${won(i.benCur.total)}</b> / ${won(i.benPrev.total)}</span></div>` : ''}
-      ${hasKind(i.cs, 'point') ? `<div class="row between" style="margin-top:8px"><span class="muted">예상 적립 · 이번 / 지난</span><span class="num"><b>${won(i.benCur.point)}</b> / ${won(i.benPrev.point)}</span></div>` : ''}
-      ${bills && bills.pending ? `<div class="row between" style="margin-top:8px"><span class="muted">결제 대기 (${mdLabel(bills.pending.payDate)}) · ${periodLabel(bills.pending.period)}</span><span class="num exp">${won(bills.pending.amt)}</span></div>` : ''}
-      ${bills ? `<div class="row between" style="margin-top:8px"><span class="muted">다음 결제 (${mdLabel(bills.current.payDate)}) · ${periodLabel(bills.current.period)} 쓰는 중</span><span class="num exp">${won(bills.current.amt)}</span></div>` : (a.type === 'credit' ? '<div class="muted" style="margin-top:8px">결제일을 설정하면 결제 예정 금액이 보여요</div>' : '')}
-      <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
-        ${!(i.cs.benefits || []).length && ((S.cardBak || {})[a.id]?.card?.benefits || []).length ? `<button class="btn sm" data-act="cardset" data-id="${a.id}">예전 혜택 되살리기</button>` : ''}
-        <button class="btn sm sub" data-act="carddetail" data-id="${a.id}">${(i.cs.benefits || []).length ? '혜택·실적 내역' : '실적 내역'}</button>
-        ${hasKind(i.cs, 'discount') ? `<button class="btn sm sub" data-act="carddiscount" data-id="${a.id}">카드할인 입력</button>` : ''}
-        ${a.type === 'credit' ? `<button class="btn sm sub" data-act="cardpay" data-id="${a.id}">카드값 결제 입력</button>` : ''}
-      </div>
+    const useAmt = i.pCur.total + i.pCur.excluded.reduce((s, x) => s + x.r.amt, 0);
+    const hasBen = (i.cs.benefits || []).length;
+    // 결제 금액 (카드 이름 옆)
+    const payTxt = bills ? (bills.pending
+      ? `<span class="muted">${mdLabel(bills.pending.payDate)} 결제</span> <b class="num exp">${won(bills.pending.amt)}</b>`
+      : `<span class="muted">${mdLabel(bills.current.payDate)} 결제</span> <b class="num exp">${won(bills.current.amt)}</b>`) : (a.type === 'credit' ? '<span class="muted">결제일 미설정</span>' : '<span class="muted">체크카드</span>');
+    // 실적 칸
+    let perfBox;
+    if (!goals.length) {
+      perfBox = `<div class="ctile gray"><div class="row between"><span>이번 달 이용</span><b class="num">${won(useAmt)}</b></div><div class="cbsub">실적 조건 없음</div></div>`;
+    } else {
+      const goal = next || goals[goals.length - 1];
+      const pct = Math.min(100, i.perfCur / (done ? (next || goal) : first) * 100);
+      const sub = !done ? `${won(first - i.perfCur)}원 더 쓰면 달성` : next ? `다음 구간(${next % 10000 === 0 ? next / 10000 + "만" : won(next)})까지 ${won(next - i.perfCur)}원` : '최고 구간 달성';
+      perfBox = `<div class="ctile ${done ? 'ok' : 'blue'}">
+        <div class="row between"><span>${done ? '✓ 실적 달성' : '실적'}${done && goals.length > 1 ? ` · ${reached}구간` : ''}</span><span class="num"><b>${won(i.perfCur)}</b> / ${won(done ? (next || goal) : first)}</span></div>
+        <div class="cbar"><i style="width:${pct}%"></i></div>
+        <div class="cbsub">${sub}${useAmt !== i.perfCur ? ` · 이용 ${won(useAmt)}` : ''}</div></div>`;
+    }
+    // 아래 두 칸
+    const disc = hasKind(i.cs, 'discount'), pt = hasKind(i.cs, 'point');
+    const benTile = disc || pt ? `<div class="ctile ok"><div class="cbsub">예상 ${disc && pt ? '할인·적립' : disc ? '할인' : '적립'}</div><div class="cbig num">${won((disc ? i.benCur.total : 0) + (pt ? i.benCur.point : 0))}</div><div class="cbsub">지난달 ${won((disc ? i.benPrev.total : 0) + (pt ? i.benPrev.point : 0))}</div></div>`
+      : `<div class="ctile gray"><div class="cbsub">혜택</div><div class="cbig" style="font-size:14px">${hasBen ? '정액 혜택만' : '아직 없음'}</div><div class="cbsub">${hasBen ? '내역에서 보기' : '설정에서 넣기'}</div></div>`;
+    const prevTile = `<div class="ctile gray"><div class="cbsub">지난 ${goals.length ? '실적' : '이용'}</div><div class="cbig num">${won(goals.length ? i.perfPrev : i.pPrev.total + i.pPrev.excluded.reduce((s, x) => s + x.r.amt, 0))}</div><div class="cbsub">${fmtP(i.prev)}</div></div>`;
+    // 결제일 즈음에만 결제·할인 입력 버튼
+    const pd = Number(i.cs.payDay) || (bills && bills.payDay) || 0;
+    const td = +C.todayStr().slice(8);
+    const nearPay = !!(bills && (bills.pending || (pd && Math.min(Math.abs(td - pd), 31 - Math.abs(td - pd)) <= 3)));
+    const bak = !hasBen && ((S.cardBak || {})[a.id]?.card?.benefits || []).length;
+    const btns = [
+      bak ? `<button class="btn sm" data-act="cardset" data-id="${a.id}">예전 혜택 되살리기</button>` : '',
+      nearPay && disc ? `<button class="btn sm sub" data-act="carddiscount" data-id="${a.id}">카드할인 입력</button>` : '',
+      nearPay && a.type === 'credit' ? `<button class="btn sm sub" data-act="cardpay" data-id="${a.id}">카드값 결제 입력</button>` : '',
+    ].filter(Boolean).join('');
+    return `<div class="card ccard" data-act="carddetail" data-id="${a.id}">
+      <div class="row between" style="align-items:baseline"><div class="row" style="gap:6px;min-width:0"><b class="cname">${esc(a.name)}</b><button class="link" data-act="cardset" data-id="${a.id}">설정</button></div><div style="white-space:nowrap">${payTxt}</div></div>
+      ${perfBox}
+      <div class="cgrid">${benTile}${prevTile}</div>
+      ${btns ? `<div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${btns}</div>` : ''}
     </div>`;
   }).join('');
   const fillable = cards.filter(a => !((a.card || {}).benefits || []).length && presetFor(a));
