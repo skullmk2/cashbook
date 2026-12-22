@@ -659,6 +659,40 @@ export function spendByAssetType(list, assets, from, to, exclude) {
 // 삼성·현대·KB·신한 앱 목록 모양을 읽어 [{date, time, merchant, amt, card, cancel, foreign}] 로 돌려줌
 const CL_NOISE = /^(카드이용내역|카드이용내역\(매출전표\)|최근 이용 내역|이용내역 조회|이용수단|KB국민카드 전체.*|분할납부.*|닫기|신한 슈퍼SOL.*|이용내역 확인할 수 있어요!?|LINK|오늘|어제|전표미매입|매출전표 접수.*|자동납부|포인트사용|SOL페이|신한슈퍼SOL|미국|일본|해외|LTE|5G|Wi-?Fi|[<>‹›×✕]|\d{1,2}월\s*▾?|.*더보기.*|검색|필터|전체|일시불|할부|신용|체크)$/i;
 const CL_NOISE_PART = /^(·|\||ㅣ)\s*/;
+// 이미지 글자 인식(Tesseract) 결과를 아이폰 글자 인식 결과처럼 다듬음
+const OCR_KEEP = /^(CU|GS|KB|SK|KT|LG|NH|BC|S|H)$/i;
+export function normalizeOcrText(text) {
+  return String(text || '').replace(/\r/g, '').split('\n').map(L => {
+    L = L.replace(/[ㆍ•∙・]/g, '·').replace(/\s+/g, ' ').trim();
+    if (!L) return '';
+    if (/\b(LTE|5G|Wi-?Fi)\b/i.test(L) || (/^</.test(L) && !/\d\s?[원&!¢]?\s*$/.test(L))) return '';                      // 상태바·뒤로가기 줄
+    if (L === '=====') return L;                                                           // 이미지 사이 구분
+    if (/[=“”"『』】【]/.test(L) && !/[가-힣]{2}/.test(L)) return '';                       // 잘린 줄 조각
+    if (/^[^가-힣A-Z0-9]*$/.test(L) || /^\[?[a-z]{1,3}\]?$/.test(L)) return '';         // 아이콘 조각
+    L = L.replace(/^[<\[|\\]+(?=[가-힣A-Za-z])/, '');
+    L = L.replace(/^(\d{1,2}:\d{2})\s?[-–~]\s?/, '$1 · ').replace(/(\d{1,2}:\d{2})\s[-–]\s/, '$1 · ');   // 시각 - 카드 → 시각 · 카드
+    L = L.replace(/가카오/g, '카카오');
+    if (/^\d{1,2}:\d{2}/.test(L)) L = L.replace(/\s(?=(일시불|할부))/, ' · ');
+    L = L.replace(/(\d{4}\.\d{2}\.\d{2})(\d{1,2}:\d{2})/, '$1 $2');           // 2026.12.2109:31 → 날짜 시각 띄움
+    L = L.replace(/^(\d{1,2})\.?\s?(\d{1,2})\s?\([^)]{0,3}\)\s*(?:[·.]\s*(오늘|어제))?.*$/, (m, mo, d, w) => `${+mo}. ${+d}(월)${w ? ' · ' + w : ''}`); // 12. 21(2) · 어제
+    L = L.replace(/카카오\s?[ㅜㅠ7T]/g, '카카오T');
+    L = L.replace(/현대카드\s?\S{3,6}\s?(?=Edi|6[0Oo]1)/g, '현대카드ZERO ').replace(/ZERO\s?(?:6[ㄷ]?[0Oo]1[0-9]{3,4}|Edit\S*|\S{4,10}?2)\s?\(/g, 'ZERO Edition2(');
+    L = L.replace(/(\d{1,3}(?:,\d{3})+)\s?[&!¢8%원]?\s*$/, (m, n) => /[가-힣A-Za-z)]/.test(L.slice(0, L.length - m.length)) || /^\s*$/.test(L.slice(0, L.length - m.length)) ? `${n}원` : m); // 금액 끝 글자 깨짐
+    // 금액이 붙은 가맹점 줄: 앞의 아이콘 조각(=, G, BF, 5, — 등)과 끝의 배지(N, 띠, 미) 떼기
+    const am = L.match(/^(.*?\S)\s+(-?\d{1,3}(?:,\d{3})+|-?\d+)\s?원$/);
+    if (am) {
+      let name = am[1];
+      for (let k = 0; k < 3; k++) {
+        const t = name.match(/^(\S{1,3})\s+(.+)$/);
+        if (!t || OCR_KEEP.test(t[1]) || /^\(주\)$/.test(t[1])) break;
+        if (/^[^가-힣A-Za-z0-9]+$/.test(t[1]) || /^[A-Za-z0-9=\]\[|\\.]{1,2}$/.test(t[1]) || /^[가-힣]$/.test(t[1])) name = t[2]; else break;
+      }
+      name = name.replace(/\s+\S$/, '');
+      L = `${name} ${am[2]}원`;
+    }
+    return L;
+  }).filter(Boolean).join('\n');
+}
 export function parseCardList(text, today = todayStr()) {
   const raw = String(text || '').replace(/\r/g, '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const out = [];
@@ -676,8 +710,9 @@ export function parseCardList(text, today = todayStr()) {
   const fullDate = /(20\d{2}|\d{2})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?/;
   const timeRe = /(?:^|\s)(\d{1,2}):(\d{2})(?!\d)/;
   for (let L of raw) {
+    if (L === '=====') { push(); curDate = null; continue; } // 캡처 이미지 경계
     // 머리줄 날짜: "12월 20일 일요일", "12월21일", "12. 22(화) · 오늘"
-    let m = L.match(/^(\d{1,2})월\s?(\d{1,2})일(\s?[월화수목금토일]요일)?$/) || L.match(/^(\d{1,2})\.\s?(\d{1,2})\s?\([월화수목금토일]\)(\s?·\s?(오늘|어제))?$/);
+    let m = L.match(/^(\d{1,2})월\s?(\d{1,2})일(\s?[월화수목금토일]요일)?$/) || L.match(/^(\d{1,2})\.\s?(\d{1,2})\s?\([월화수목금토일]\)(\s?[·ㆍ]\s?(오늘|어제))?$/);
     if (m) { push(); curDate = `${yearFor(+m[1], +m[2])}-${pad(+m[1])}-${pad(+m[2])}`; continue; }
     if (/^거래\s?취소$|^취소$|승인취소/.test(L)) { if (cur) cur.cancel = true; else if (out.length) out[out.length - 1].cancel = true; continue; }
     if (/^-?[\d,.]+\s?(USD|JPY|EUR|CNY|VND|GBP)$/i.test(L)) { if (cur) cur.foreign = L; continue; }

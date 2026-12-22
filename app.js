@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=40';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=40';
+import * as C from './core.js?v=41';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=41';
 
 const { won, esc, pad, rid } = C;
 
@@ -63,7 +63,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 40, APP_DATE = '2026-12-22';
+const APP_VER = 41, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 
 function defaultCfg() {
@@ -173,7 +173,7 @@ window.addEventListener('pageshow', () => checkNewVersion());
 checkNewVersion();
 function staleMsg() { toast(`새 버전(${S.metaVer})이 있어요. 새로고침한 뒤 저장해주세요`); }
 async function hardReload() {
-  try { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); } catch (e) { /* 무시 */ }
+  try { const ks = await caches.keys(); await Promise.all(ks.filter(k => k !== 'cashbook-ocr').map(k => caches.delete(k))); } catch (e) { /* 무시 */ } // 글자 인식 파일은 남김
   location.reload();
 }
 // 설정 저장: 다른 기기에서 바뀐 내용을 덮어쓰지 않도록, 내가 바꾼 부분만 서버 최신본에 합쳐서 저장
@@ -1783,6 +1783,10 @@ function cardAssetFor(label) {
     if ((key.startsWith(k) || k.startsWith(key)) && k.length > bl) { best = v; bl = k.length; }
   }
   if (best) return best;
+  // 글자 인식이 조금 틀려도: 앞부분이 8글자 이상 같은 카드 (zeroedition2(xe… ↔ zeroedition2(포…)
+  const lcp = (x, y) => { let i = 0; while (i < x.length && i < y.length && x[i] === y[i]) i++; return i; };
+  const near = Object.entries(map).filter(([k, v]) => k && S.amap.get(v)).map(([k, v]) => [lcp(k, key), v]).filter(([n]) => n >= 8).sort((x, y) => y[0] - x[0]);
+  if (near.length && (near.length === 1 || near[0][0] > near[1][0] || near[0][1] === near[1][1])) return near[0][1];
   // 자산 이름으로 추측 (ZERO→제로, 이름 조각이 모두 들어 있으면)
   const norm = key.replace(/zero/g, '제로');
   const cands = activeAssets().filter(a => ['credit', 'check'].includes(a.type));
@@ -1813,10 +1817,58 @@ function guessForMerchant(m) {
   }
   return { c: '', m };
 }
+// ---------- 캡처 이미지 글자 인식 (폰·PC 안에서 처리, 이미지는 밖으로 안 나감) ----------
+const OCR_JS = 'https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/tesseract.min.js';
+let ocrWorkerP = null;
+function loadScript(src) {
+  return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('글자 인식 프로그램을 못 받았어요')); document.head.appendChild(s); });
+}
+function ocrWorker() {
+  if (!ocrWorkerP) {
+    ocrWorkerP = (async () => {
+      if (!window.Tesseract) await loadScript(OCR_JS);
+      return window.Tesseract.createWorker('kor+eng', 1, { logger: m => S._ocrLog && S._ocrLog(m) });
+    })().catch(e => { ocrWorkerP = null; throw e; });
+  }
+  return ocrWorkerP;
+}
+async function ocrCanvas(file) {
+  let img;
+  try { img = await createImageBitmap(file); } catch (e) {
+    img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = URL.createObjectURL(file); });
+  }
+  const w0 = img.width, h0 = img.height;
+  const sc = w0 < 900 ? 1200 / w0 : w0 > 2000 ? 1600 / w0 : 1; // 폰 캡처 원래 크기가 가장 잘 읽힘
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(w0 * sc); cv.height = Math.round(h0 * sc);
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, cv.width, cv.height);
+  const d = ctx.getImageData(0, 0, cv.width, cv.height), px = d.data;
+  let sum = 0;
+  for (let i = 0; i < px.length; i += 4) { const g = px[i] * 0.299 + px[i + 1] * 0.587 + px[i + 2] * 0.114; px[i] = px[i + 1] = px[i + 2] = g; sum += g; }
+  if (sum / (px.length / 4) < 110) for (let i = 0; i < px.length; i += 4) { px[i] = px[i + 1] = px[i + 2] = 255 - px[i]; } // 어두운 화면이면 뒤집기
+  ctx.putImageData(d, 0, 0);
+  return cv;
+}
+async function ocrImages(files, onStep) {
+  const w = await ocrWorker();
+  const out = [];
+  for (let i = 0; i < files.length; i++) {
+    onStep(i, files.length);
+    const cv = await ocrCanvas(files[i]);
+    const { data } = await w.recognize(cv);
+    out.push(C.normalizeOcrText(data.text));
+  }
+  return out.join('\n=====\n');
+}
+document.addEventListener('paste', e => { if (S._ciPaste) S._ciPaste(e); });
+
 function openCardImport(text) {
   let rows = [];
   let raw = text || '';
   let defA = (S.cfg.cardMap || {})[''] || null;
+  let busy = false, busyMsg = '', fromImg = false;
+  const isPC = !/iPhone|iPad|Android/.test(navigator.userAgent);
   const markDup = () => {
     for (const r of rows) {
       const a = r.a || (r.card ? null : defA);
@@ -1837,7 +1889,11 @@ function openCardImport(text) {
   const catOpts = sel => `<option value="">분류</option>` + S.cfg.categories.expense.map(c => `<option ${sel === c ? 'selected' : ''}>${esc(c)}</option>`).join('');
   const draw = () => {
     if (!rows.length) {
-      return `<div class="card"><div class="muted" style="margin-bottom:8px">카드사 앱 이용내역 캡처에서 글자를 복사해 붙여넣으세요. (사진 앱에서 캡처를 열고 글자를 길게 눌러 전체 선택 → 복사)</div>
+      if (busy) return `<div class="card" style="text-align:center;padding:28px 16px"><div style="font-size:28px">🔎</div><b style="display:block;margin-top:8px">캡처에서 글자 읽는 중…</b><div class="muted" id="ci_prog" style="margin-top:6px">${esc(busyMsg)}</div><div class="muted" style="font-size:12px;margin-top:10px">처음 한 번은 한국어 인식 파일을 받느라 조금 더 걸려요.</div></div>`;
+      return `<div class="card"><b>캡처 이미지로 넣기</b><div class="muted" style="margin:4px 0 10px">카드사 앱 이용내역 캡처를 고르세요. 여러 장도 돼요.${isPC ? ' PC에서는 캡처 후 이 화면에서 Ctrl+V로 붙여넣거나 파일을 끌어다 놓아도 돼요.' : ''}</div>
+        <label class="btn block" style="display:block;text-align:center;cursor:pointer">📷 캡처 고르기<input type="file" id="ci_img" accept="image/*" multiple style="display:none"></label>
+        <div class="muted" style="font-size:12px;margin-top:8px">이미지는 이 기기 안에서만 읽고 어디에도 올리지 않아요.</div></div>
+      <div class="card"><div class="muted" style="margin-bottom:8px">${raw && fromImg ? '읽은 글자예요. 결제가 안 잡혔으면 고쳐서 다시 읽어보세요.' : '또는 글자를 붙여넣기 (사진 앱에서 캡처를 열고 텍스트 인식 → 모두 선택 → 복사)'}</div>
         <textarea id="ci_text" rows="8" placeholder="카드이용내역&#10;12월 20일 일요일&#10;이마트24 강서금란점&#10;2,500 원&#10;26.12.20 19:49 | 일시불">${esc(raw)}</textarea>
         <div class="row" style="gap:8px;margin-top:10px"><button class="btn sub" data-act="ci_clip">클립보드에서 붙여넣기</button><button class="btn grow" data-act="ci_read">읽기</button></div>
         ${raw ? '<div class="muted" style="margin-top:8px">읽은 결제가 없어요. 글자가 제대로 복사됐는지 확인해 주세요.</div>' : ''}</div>`;
@@ -1846,7 +1902,8 @@ function openCardImport(text) {
     const n = rows.filter(r => r.on).length;
     return `<div class="card"><div class="row between"><b>${rows.length}건 읽었어요</b><button class="link" data-act="ci_again">다시 붙여넣기</button></div>
       ${noCard ? `<div class="field" style="margin-top:8px"><label>카드 이름이 없는 줄의 카드</label><select id="ci_def">${assetOpts(defA)}</select></div>` : ''}
-      <div class="muted" style="font-size:12px;margin-top:6px">이미 가계부에 있는 결제와 거래취소는 체크를 빼뒀어요. 분류·내용은 예전 기록을 보고 채웠어요.</div></div>
+      <div class="muted" style="font-size:12px;margin-top:6px">이미 가계부에 있는 결제와 거래취소는 체크를 빼뒀어요. 분류·내용은 예전 기록을 보고 채웠어요.</div>
+      ${fromImg ? '<div class="muted" style="font-size:12px;margin-top:6px;color:var(--warn)">이미지에서 읽은 거라 가게 이름이 틀릴 수 있어요. 금액·날짜를 한 번 확인해 주세요.</div>' : ''}</div>
       <div class="card">${rows.map((r, i) => `<div class="catrow" style="${r.on ? '' : 'opacity:.55'}">
         <div class="row" style="gap:10px;align-items:flex-start">
           <button class="cbox ${r.on ? 'on' : ''}" data-act="ci_tog" data-i="${i}" style="flex:none;margin-top:2px">${r.on ? '✓' : ''}</button>
@@ -1868,10 +1925,39 @@ function openCardImport(text) {
     if (t.classList.contains('ci_a')) { rows[+t.dataset.i].a = t.value || null; markDup(); redraw(); }
     if (t.id === 'ci_def') { defA = t.value || null; markDup(); redraw(); }
   });
+  const runOcr = async files => {
+    files = [...files].filter(f => f && /^image\//.test(f.type));
+    if (!files.length) return;
+    busy = true; busyMsg = '준비 중'; rows = []; redraw();
+    S._ocrLog = m => {
+      const p = el.querySelector('#ci_prog'); if (!p) return;
+      if (/loading|initializ/i.test(m.status)) p.textContent = `인식 파일 받는 중${m.progress ? ' ' + Math.round(m.progress * 100) + '%' : ''}`;
+      else if (/recogniz/i.test(m.status)) p.textContent = `${busyMsg} · ${Math.round((m.progress || 0) * 100)}%`;
+    };
+    try {
+      raw = await ocrImages(files, (i, n) => { busyMsg = n > 1 ? `${i + 1}/${n}장 읽는 중` : '읽는 중'; const p = el.querySelector('#ci_prog'); if (p) p.textContent = busyMsg; });
+      fromImg = true;
+      build();
+    } catch (e) {
+      console.error(e); toast(e.message || '글자를 못 읽었어요');
+    } finally {
+      busy = false; S._ocrLog = null;
+      if (el.isConnected) redraw();
+    }
+  };
+  el.addEventListener('change', e => { if (e.target.id === 'ci_img') { runOcr(e.target.files); e.target.value = ''; } });
+  S._ciPaste = e => {
+    if (!el.isConnected) { S._ciPaste = null; return; }
+    if (rows.length || busy) return;
+    const files = [...(e.clipboardData && e.clipboardData.files || [])].filter(f => /^image\//.test(f.type));
+    if (files.length) { e.preventDefault(); runOcr(files); }
+  };
+  el.addEventListener('dragover', e => { if (!rows.length) e.preventDefault(); });
+  el.addEventListener('drop', e => { if (rows.length || busy) return; e.preventDefault(); runOcr(e.dataTransfer.files); });
   el._local = {
     ci_read: () => { const ta = el.querySelector('#ci_text'); if (ta) raw = ta.value; build(); redraw(); },
     ci_clip: async () => { try { raw = await navigator.clipboard.readText(); } catch { toast('클립보드를 못 읽었어요. 직접 붙여넣어 주세요'); return; } build(); redraw(); },
-    ci_again: () => { rows = []; raw = ''; redraw(); },
+    ci_again: () => { rows = []; raw = ''; fromImg = false; redraw(); },
     ci_tog: t => { const r = rows[+t.dataset.i]; r.on = !r.on; r._touched = true; redraw(); },
     ci_save: async () => {
       const pick = rows.filter(r => r.on);
