@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=33';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=33';
+import * as C from './core.js?v=34';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=34';
 
 const { won, esc, pad, rid } = C;
 
@@ -1395,12 +1395,67 @@ function openCardDiscount(id) {
   const i = cardInfo(a);
   openEntry(null, { k: 'e', a: id, c: S.cfg.categories.expense.includes('오차수정') ? '오차수정' : '', m: '카드할인', amt: -i.benPrev.total, note: `지난 기간(${fmtP(i.prev)}) 예상 할인 ${won(i.benPrev.total)}원이에요. 실제 할인 금액과 다르면 고쳐서 저장하세요.` });
 }
-function openCardPay(id) {
+function openCardPayOne(id) {
   const a = S.amap.get(id);
   const b = C.cardBills(S.all, a);
   const amt = b && b.pending ? b.pending.amt : Math.max(0, -(S.bal.get(id) || 0));
   const note = b && b.pending ? `${periodLabel(b.pending.period)} ${won(b.pending.amt)}원이에요. 실제 청구 금액과 다르면 고쳐서 저장하세요.` : '';
   openEntry(null, { k: 't', a: (a.card && a.card.payAccount) || C.lastPayAccount(S.all, id) || '', to: id, m: '카드정산 결제', amt, note });
+}
+// 결제 계좌·결제일이 같은 카드는 한꺼번에 결제
+function openCardPay(id) {
+  const me = S.amap.get(id);
+  const accOf = c => (c.card && c.card.payAccount) || C.lastPayAccount(S.all, c.id) || '';
+  const dayOf = c => Number((c.card || {}).payDay) || C.inferPayDay(S.all, c.id) || 0;
+  const acc0 = accOf(me), day0 = dayOf(me);
+  const group = acc0 ? activeAssets().filter(c => c.type === 'credit' && accOf(c) === acc0 && dayOf(c) === day0) : [me];
+  if (group.length <= 1) return openCardPayOne(id);
+  group.sort((x, y) => (x.id === id ? -1 : y.id === id ? 1 : 0));
+  const rows = group.map(c => {
+    const b = C.cardBills(S.all, c);
+    const p = b && b.pending;
+    return { id: c.id, name: c.name, label: p ? `${periodLabel(p.period)}` : '결제할 금액 없음', amt: p ? p.amt : 0, on: !!(p && p.amt > 0), payDate: p ? p.payDate : null };
+  });
+  let acc = acc0;
+  const today = C.todayStr();
+  const pd = (rows.find(r => r.id === id && r.payDate) || rows.find(r => r.payDate) || {}).payDate;
+  let date = pd && pd <= today ? pd : today;
+  const banks = activeAssets().filter(x => ['bank', 'cash', 'pay'].includes(x.type));
+  const total = () => rows.filter(r => r.on).reduce((s, r) => s + (Number(r.amt) || 0), 0);
+  const draw = () => `<div class="card">
+      <div class="muted" style="font-size:13px;margin-bottom:6px">결제 계좌·결제일(${day0 ? day0 + '일' : '-'})이 같은 카드예요. 빼고 싶은 카드는 체크를 끄고, 청구서와 다르면 금액을 고쳐주세요.</div>
+      ${rows.map((r, i) => `<div class="catrow"><div class="row" style="gap:10px;align-items:center">
+        <button class="cbox ${r.on ? 'on' : ''}" data-act="cp_tog" data-i="${i}" style="flex:none">${r.on ? '✓' : ''}</button>
+        <div class="grow" style="min-width:0"><div>${esc(r.name)}</div><div class="muted" style="font-size:12px">${esc(r.label)}</div></div>
+        <input class="cp_amt num" data-i="${i}" inputmode="numeric" value="${r.amt ? won(r.amt) : ''}" placeholder="0" style="width:120px;text-align:right"></div></div>`).join('')}
+      <div class="row between" style="margin-top:10px"><b>합계</b><b class="num" id="cp_total">${won(total())}원</b></div>
+    </div>
+    <div class="card"><div class="grid2">
+      <div class="field"><label>출금 계좌</label><select id="cp_acc">${banks.map(x => `<option value="${x.id}" ${x.id === acc ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>결제일</label><input id="cp_date" type="date" value="${date}"></div>
+    </div></div>
+    <button class="btn block" data-act="cp_go">한꺼번에 결제 저장</button>
+    <div style="text-align:center;margin-top:10px"><button class="link" data-act="cp_one">${esc(me.name)}만 따로 입력</button></div>`;
+  const el = openSheet('카드 한꺼번에 결제', draw);
+  const upd = () => { const t = el.querySelector('#cp_total'); if (t) t.textContent = `${won(total())}원`; };
+  el.addEventListener('input', e => {
+    const t = e.target;
+    if (t.classList.contains('cp_amt')) { const v = C.evalAmount(t.value); rows[+t.dataset.i].amt = Number.isFinite(v) ? v : 0; upd(); }
+  });
+  el.addEventListener('change', e => { if (e.target.id === 'cp_acc') acc = e.target.value; if (e.target.id === 'cp_date') date = e.target.value; });
+  el._local = {
+    cp_tog: t => { const r = rows[+t.dataset.i]; r.on = !r.on; el.querySelector('.sheetbody').innerHTML = draw(); },
+    cp_one: () => { closeSheet(); setTimeout(() => openCardPayOne(id), 150); },
+    cp_go: async () => {
+      const pick = rows.filter(r => r.on && Number(r.amt) > 0);
+      if (!pick.length) { toast('결제할 카드를 골라주세요'); return; }
+      if (!acc) { toast('출금 계좌를 골라주세요'); return; }
+      const tm = C.nowTime();
+      const recs = pick.map(r => ({ id: rid(), t: `${date} ${tm}`, k: 't', a: acc, to: r.id, amt: Number(r.amt), m: '카드정산 결제', src: 'app' }));
+      closeSheet();
+      await addRecords(recs);
+    },
+  };
 }
 
 // ---------------- 더보기 / 예산 설정 ----------------
