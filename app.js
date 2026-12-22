@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=37';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=37';
+import * as C from './core.js?v=38';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=38';
 
 const { won, esc, pad, rid } = C;
 
@@ -61,6 +61,9 @@ const sheets = document.getElementById('sheets');
 
 const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
+const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
+const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
+const APP_VER = 38, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 
 function defaultCfg() {
@@ -111,6 +114,40 @@ function reorderCats(cfg) {
   cfg.catOrderV = 1;
   return true;
 }
+// 현대카드_네이버·현대카드_가족 혜택이 비어 있으면 한 번 채움
+function fillHyundai(cfg) {
+  if (cfg.hyFill1) return false;
+  for (const a of cfg.assets || []) {
+    if (a.type !== 'credit' || ((a.card || {}).benefits || []).length) continue;
+    const n = String(a.name || '');
+    const id = /현대/.test(n) && /네이버/.test(n) ? 'naverHyundai1' : /현대/.test(n) && /가족/.test(n) ? 'hyundaiZero2P' : null;
+    const p = id && CARD_PRESETS.find(x => x.id === id);
+    if (p) a.card = { ...(a.card || {}), ...presetFields(p, (a.card || {}).choices) };
+  }
+  cfg.hyFill1 = 1;
+  return true;
+}
+// 카드 혜택 백업: 혜택이 있는 카드의 설정을 따로 보관 (바뀐 카드만)
+function backupCards(cfg) {
+  if (!S.bakLoaded || S.stale || !cfg) return;
+  const upd = {};
+  for (const a of cfg.assets || []) {
+    const c = a.card;
+    if (!c || !(c.benefits || []).length) continue;
+    const old = (S.cardBak || {})[a.id];
+    if (old && jsame(old.card, c)) continue;
+    upd[a.id] = { card: jclone(c), name: a.name, at: C.todayStr() };
+  }
+  if (!Object.keys(upd).length) return;
+  S.cardBak = { ...(S.cardBak || {}), ...upd };
+  setDoc(bakRef(), upd, { merge: true }).catch(e => console.warn('카드 혜택 백업 실패', e));
+}
+window.addEventListener('unhandledrejection', e => { if (e.reason && e.reason.message === 'stale') e.preventDefault(); }); // 옛 버전 저장 막힘은 안내만
+function staleMsg() { toast(`새 버전(${S.metaVer})이 있어요. 새로고침한 뒤 저장해주세요`); }
+async function hardReload() {
+  try { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); } catch (e) { /* 무시 */ }
+  location.reload();
+}
 // 설정 저장: 다른 기기에서 바뀐 내용을 덮어쓰지 않도록, 내가 바꾼 부분만 서버 최신본에 합쳐서 저장
 const jclone = o => JSON.parse(JSON.stringify(o ?? null));
 const jsame = (x, y) => JSON.stringify(x ?? null) === JSON.stringify(y ?? null);
@@ -134,18 +171,24 @@ function mergeCfg(base, local, server) {
   return out;
 }
 async function saveCfg() {
+  if (S.stale) { staleMsg(); throw new Error('stale'); }
   const local = jclone(S.cfg);
   const base = S.cfgBase ? jclone(S.cfgBase) : null;
   try {
     let merged = local;
     await runTransaction(db, async tr => {
+      const m = await tr.get(metaRef()).catch(() => null);
+      const mv = m && m.exists() ? (m.data().minVer || 0) : 0;
+      if (mv > APP_VER) { S.metaVer = mv; throw Object.assign(new Error('stale'), { stale: true }); }
       const snap = await tr.get(cfgRef());
       merged = mergeCfg(base, local, snap.exists() ? snap.data() : null);
       tr.set(cfgRef(), merged);
     });
     S.cfg = Object.assign(defaultCfg(), jclone(merged));
     S.cfgBase = jclone(merged);
+    backupCards(merged);
   } catch (e) {
+    if (e.stale) { S.stale = true; render(); staleMsg(); throw e; }
     // 오프라인 등: 바꾼 항목만 저장
     console.warn('설정 합쳐 저장 실패, 바꾼 항목만 저장', e);
     const part = {};
@@ -254,8 +297,9 @@ onAuthStateChanged(auth, user => {
       S.cfg = Object.assign(defaultCfg(), data);
       S.cfgFresh = !snap.metadata.fromCache;
       // 예전 혜택 기준 업데이트: 화면엔 바로 쓰고, 저장은 서버 최신본을 받은 뒤에만
-      const up1 = upgradePresets(S.cfg), up2 = reorderCats(S.cfg);
-      if ((up1 || up2) && S.cfgFresh && !snap.metadata.hasPendingWrites) saveCfg().catch(console.error);
+      const up1 = upgradePresets(S.cfg), up2 = reorderCats(S.cfg), up3 = fillHyundai(S.cfg);
+      if ((up1 || up2 || up3) && S.cfgFresh && !snap.metadata.hasPendingWrites && !S.stale) saveCfg().catch(console.error);
+      else if (S.cfgFresh) backupCards(S.cfg);
     } else if (snap.metadata.fromCache) {
       return; // 서버 응답을 기다림 (새 기기에서 기존 설정을 덮어쓰지 않도록)
     } else if (!S.cfgLoaded) {
@@ -266,6 +310,21 @@ onAuthStateChanged(auth, user => {
     if (!S._startApplied) { S.tab = S.cfg.startTab || 'list'; S._startApplied = true; }
     if (S.monthsLoaded) { rebuild(); render(); }
   }, err => renderLogin('데이터를 못 불러왔어요: ' + err.message)));
+  S.stale = false; S.bakLoaded = false; S.cardBak = {};
+  S.unsub.push(onSnapshot(metaRef(), snap => {
+    const mv = snap.exists() ? (snap.data().minVer || 0) : 0;
+    S.metaVer = mv;
+    const was = S.stale;
+    S.stale = mv > APP_VER;
+    if (!S.stale && mv < APP_VER && !snap.metadata.fromCache) setDoc(metaRef(), { minVer: APP_VER, at: new Date().toISOString() }, { merge: true }).catch(e => console.warn('버전 기록 실패', e));
+    if (was !== S.stale && S.cfgLoaded && S.monthsLoaded) render();
+  }, e => console.warn('버전 정보를 못 읽었어요', e)));
+  S.unsub.push(onSnapshot(bakRef(), snap => {
+    S.cardBak = snap.exists() ? snap.data() : {};
+    const first = !S.bakLoaded;
+    S.bakLoaded = !snap.metadata.fromCache || S.bakLoaded;
+    if (first && S.bakLoaded && S.cfgFresh) backupCards(S.cfg);
+  }, e => console.warn('카드 혜택 백업을 못 읽었어요', e)));
   S.unsub.push(onSnapshot(collection(db, `${userPath()}/months`), snap => {
     for (const ch of snap.docChanges()) {
       if (ch.type === 'removed') S.months.delete(ch.doc.id);
@@ -303,7 +362,7 @@ function render() {
   ensureChrome();
   const y = window.scrollY;
   const f = { list: viewList, stats: viewStats, assets: viewAssets, cards: viewCards, more: viewMore }[S.tab];
-  app.innerHTML = f();
+  app.innerHTML = (S.stale ? `<div class="stalebar">새 버전(${S.metaVer})이 있어요. 이 화면은 옛 버전이라 설정 저장을 막아뒀어요. <button class="btn sm" data-act="hardreload">새로고침</button></div>` : '') + f();
   if (S._keepScroll) window.scrollTo(0, y);
   S._keepScroll = false;
   refreshSheets();
@@ -1121,6 +1180,7 @@ function viewCards() {
       ${bills && bills.pending ? `<div class="row between" style="margin-top:8px"><span class="muted">결제 대기 (${mdLabel(bills.pending.payDate)}) · ${periodLabel(bills.pending.period)}</span><span class="num exp">${won(bills.pending.amt)}</span></div>` : ''}
       ${bills ? `<div class="row between" style="margin-top:8px"><span class="muted">다음 결제 (${mdLabel(bills.current.payDate)}) · ${periodLabel(bills.current.period)} 쓰는 중</span><span class="num exp">${won(bills.current.amt)}</span></div>` : (a.type === 'credit' ? '<div class="muted" style="margin-top:8px">결제일을 설정하면 결제 예정 금액이 보여요</div>' : '')}
       <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
+        ${!(i.cs.benefits || []).length && ((S.cardBak || {})[a.id]?.card?.benefits || []).length ? `<button class="btn sm" data-act="cardset" data-id="${a.id}">예전 혜택 되살리기</button>` : ''}
         <button class="btn sm sub" data-act="carddetail" data-id="${a.id}">${(i.cs.benefits || []).length ? '혜택·실적 내역' : '실적 내역'}</button>
         ${hasKind(i.cs, 'discount') ? `<button class="btn sm sub" data-act="carddiscount" data-id="${a.id}">카드할인 입력</button>` : ''}
         ${a.type === 'credit' ? `<button class="btn sm sub" data-act="cardpay" data-id="${a.id}">카드값 결제 입력</button>` : ''}
@@ -1344,7 +1404,10 @@ function openCardSettings(id) {
     const idxs = cs.benefits.map((b, i) => i);
     const on = idxs.filter(i => C.benefitOn(cs.benefits[i], cs));
     const offs = idxs.filter(i => !C.benefitOn(cs.benefits[i], cs));
+    const bak = (S.cardBak || {})[id];
+    const bakOk = !cs.benefits.length && bak && bak.card && (bak.card.benefits || []).length;
     return `
+    ${bakOk ? `<div class="card" style="border:1px solid var(--accent)"><b>예전에 저장한 혜택이 있어요</b><div class="muted" style="margin-top:4px">${esc(bak.at || '')} 저장 · 혜택 ${bak.card.benefits.length}개 (${bak.card.benefits.slice(0, 3).map(b => esc(b.name)).join(', ')}${bak.card.benefits.length > 3 ? ' …' : ''})</div><button class="btn block" data-act="bakrestore" style="margin-top:10px">되살리기</button><div class="muted" style="margin-top:6px">되살린 뒤 아래 '저장'을 눌러야 반영돼요.</div></div>` : ''}
     ${groupsHtml()}
     <div class="card"><div class="row between"><h3 style="margin:0">혜택 ${on.length}개</h3><button class="btn sm sub" data-act="presetpick">혜택 불러오기</button></div>
       ${pre ? `<div class="muted" style="font-size:13px;margin-top:6px">${esc(pre.name)} 기준${pre.note ? ` · ${esc(pre.note)}` : ''}</div>` : (sugg && !cs.benefits.length ? `<div class="muted" style="margin-top:6px">추천: ${esc(sugg.name)} — '혜택 불러오기'로 채울 수 있어요</div>` : '')}
@@ -1428,6 +1491,15 @@ function openCardSettings(id) {
         opened.clear(); catOpen.clear();
         el.querySelector('.sheetbody').innerHTML = draw();
       } };
+    },
+    bakrestore: () => {
+      readForm();
+      const b = jclone(S.cardBak[id].card);
+      for (const k of ['perfStartDay', 'payDay', 'billStartDay', 'payAccount']) if (cs[k] != null) delete b[k]; // 결제일 등 지금 값은 유지
+      Object.assign(cs, b);
+      opened.clear(); catOpen.clear();
+      el.querySelector('.sheetbody').innerHTML = draw(); // redraw는 화면의 옛 값을 다시 읽어서 안 씀
+      toast('되살렸어요. 저장을 눌러주세요');
     },
     bencat: t => { readForm(); const b = cs.benefits[+t.dataset.i]; b.cats = b.cats || []; const v = t.dataset.v; b.cats = b.cats.includes(v) ? b.cats.filter(x => x !== v) : [...b.cats, v]; redraw(); },
     cardsave: async () => {
@@ -1539,6 +1611,7 @@ function viewMore() {
     <div class="card">
       <div class="muted">${esc(S.user.email || '')}</div>
       <div class="muted">기록 ${total.toLocaleString()}건 · ${first} 부터</div>
+      <div class="muted">앱 버전 ${APP_VER} (${APP_DATE})${S.stale ? ` · <b class="exp">새 버전 ${S.metaVer} 있음</b>` : ''}</div>
       <button class="btn sm sub" data-act="logout" style="margin-top:10px">로그아웃</button>
     </div>
   </div>`;
@@ -2882,6 +2955,7 @@ document.addEventListener('click', async e => {
     case 'carddetail': openCardDetail(t.dataset.id, t.dataset.pv); break;
     case 'carddiscount': openCardDiscount(t.dataset.id); break;
     case 'presetall': await presetAll(); break;
+    case 'hardreload': hardReload(); break;
     case 'cardpay': openCardPay(t.dataset.id); break;
     case 'budget': openBudget(); break;
     case 'budedit': openBudgetEdit(t.dataset.id); break;

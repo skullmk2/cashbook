@@ -343,3 +343,5 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .erow .ecol { flex: 1; min-width: 0; }
 .eacts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
 .eacts .btn { padding: 12px 4px; white-space: nowrap; }
+.stalebar{position:sticky;top:0;z-index:30;background:#fff4e5;color:#8a4b00;padding:10px 14px;font-size:14px;display:flex;gap:8px;align-items:center;justify-content:space-between;border-bottom:1px solid #f3d2a2}
+.stalebar .btn{flex:none}
