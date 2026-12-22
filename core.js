@@ -127,6 +127,7 @@ export function prevPeriod(period, startDay = 1) {
 //  - 카드 설정 perfRules(상품권·충전·할부 등)와 perfEx 혜택(할인받은 결제)에 걸리면 '제외 후보'로 자동으로 뺌
 const INST_RE = /\(\d+\/\d+\)/;
 export function perfRuleHit(rule, r) {
+  if (rule.off) return false;
   const memo = ((r.m || '') + ' ' + (r.x || '')).toLowerCase();
   if (splitKw(rule.exKeywords).some(k => memo.includes(k))) return false;
   if ((rule.cats || []).includes(r.c)) return true;

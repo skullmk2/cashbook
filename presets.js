@@ -160,7 +160,8 @@ export function upgradePresets(cfg) {
     if (!cs || !cs.preset) continue;
     const p = CARD_PRESETS.find(x => x.id === cs.preset);
     if (!p || (cs.presetRev || 1) >= (p.rev || 1)) continue;
-    Object.assign(cs, presetFields(p, cs.choices));
+    const keep = cs.perfRulesCustom ? { perfRules: cs.perfRules, perfRulesCustom: true } : {};
+    Object.assign(cs, presetFields(p, cs.choices), keep); // 직접 고친 실적 규칙은 유지
     changed = true;
   }
   return changed;

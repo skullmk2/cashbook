@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=35';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=35';
+import * as C from './core.js?v=36';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=36';
 
 const { won, esc, pad, rid } = C;
 
@@ -1262,6 +1262,7 @@ function openCardSettings(id) {
     if (Number(b.minAmt) > 0) parts.push(`${kr(b.minAmt)}원 이상 결제`);
     if (Number(b.minPerf) > 0) parts.push(`실적 ${kr(b.minPerf)}원↑`);
     if (b.base) parts.push('나머지 전부');
+    if (b.perfEx) parts.push('받으면 실적 제외');
     return parts.join(' · ');
   };
   const benHtml = (b, idx) => {
@@ -1294,12 +1295,47 @@ function openCardSettings(id) {
           <div class="field"><label>건당 최소 금액</label><input data-k="minAmt" inputmode="decimal" value="${esc(b.minAmt ?? '')}" placeholder="없으면 비움"></div>
           <div class="field"><label>나머지 전부</label><select data-k="base"><option value="">아니요</option><option value="1" ${b.base ? 'selected' : ''}>네</option></select></div>
         </div>
+        <div class="field"><label>이 혜택을 받은 결제는 실적에서 빼기</label><select data-k="perfEx"><option value="">아니요 (실적에 들어감)</option><option value="1" ${b.perfEx ? 'selected' : ''}>네 (카드사가 실적에서 뺌)</option></select></div>
         <div class="field"><label>실적 구간별 한도 (실적:한도, 쉼표)</label><input data-k="capTiers" value="${esc(tiersTxt(b.capTiers))}" placeholder="예: 300000:2000, 600000:4000"></div>
         <div class="field"><label>실적 구간별 횟수 (실적:횟수, 쉼표)</label><input data-k="countTiers" value="${esc(tiersTxt(b.countTiers))}" placeholder="예: 300000:1, 600000:2"></div>
         <div class="field"><label>빼는 내용 키워드 (쉼표)</label><input data-k="exKeywords" value="${esc(b.exKeywords || '')}" placeholder="예: 쿠팡이츠"></div>
       </details>
       <div class="row between" style="margin-top:8px"><span class="muted">${b.group ? esc(grpLabel(b)) : ''}</span><button class="link exp" data-act="bendel" data-i="${idx}">이 혜택 삭제</button></div>
       </div></div>`;
+  };
+  const ruleOpen = new Set(), ruleCat = new Set();
+  const ruleSummary = r => {
+    const p = [];
+    if ((r.cats || []).length) p.push(`분류: ${r.cats.join(', ')}`);
+    if (String(r.keywords || '').trim()) p.push(`내용: ${r.keywords}`);
+    if (r.inst) p.push("내용에 '(1/5)' 같은 할부 표시");
+    if (String(r.exKeywords || '').trim()) p.push(`빼고: ${r.exKeywords}`);
+    return p.join(' · ') || '조건 없음';
+  };
+  const rulesHtml = () => {
+    cs.perfRules = cs.perfRules || [];
+    const exB = (cs.benefits || []).filter(b => b.perfEx && C.benefitOn(b, cs));
+    return `<div class="card"><div class="row between"><h3 style="margin:0">실적에서 자동으로 빼는 것</h3><button class="btn sm sub" data-act="ruleadd">+ 규칙</button></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">여기 걸리는 결제는 '제외 후보'로 빠져요. 결제 하나하나는 실적 내역에서 빼기·넣기로 바꿀 수 있어요.</div>
+      ${cs.perfRules.map((r, i) => {
+        const open = ruleOpen.has(i);
+        return `<div class="catrow" ${open ? `data-rule="${i}"` : ''} style="${r.off ? 'opacity:.55' : ''}">
+          <div class="row" style="gap:10px;align-items:flex-start">
+            <button class="cbox ${r.off ? '' : 'on'}" data-act="ruletog" data-i="${i}" style="flex:none;margin-top:2px" title="켜기/끄기">${r.off ? '' : '✓'}</button>
+            <div class="grow" style="min-width:0" data-act="ruleopen" data-i="${i}"><b>${esc(r.reason || `규칙 ${i + 1}`)}</b><div class="muted" style="font-size:12px;margin-top:2px">${esc(ruleSummary(r))}</div></div>
+            <span class="muted" style="flex:none" data-act="ruleopen" data-i="${i}">${open ? '접기 ▴' : '고치기 ▾'}</span></div>
+          ${open ? `<div style="margin-top:8px;padding:10px;border:1px solid var(--line);border-radius:12px">
+            <div class="field"><label>이름 (후보 옆에 이유로 보여요)</label><input data-rk="reason" value="${esc(r.reason || '')}" placeholder="예: 상품권 구매"></div>
+            <div class="field"><label>내용 키워드 (쉼표)</label><input data-rk="keywords" value="${esc(r.keywords || '')}" placeholder="예: 상품권, 컬쳐랜드"></div>
+            <div class="field"><label>빼는 키워드 (이게 있으면 안 걸림)</label><input data-rk="exKeywords" value="${esc(r.exKeywords || '')}" placeholder="예: 전기차"></div>
+            <div class="field"><label>분류</label><div class="row between"><span class="muted">${(r.cats || []).length ? esc(r.cats.join(', ')) : '안 고름'}</span><button class="link" data-act="rulecatopen" data-i="${i}">${ruleCat.has(i) ? '닫기' : '분류로 고르기'}</button></div>
+              ${ruleCat.has(i) ? `<div class="chips" style="margin-top:6px">${S.cfg.categories.expense.map(c => `<button class="chip ${(r.cats || []).includes(c) ? 'on' : ''}" data-act="rulecat" data-i="${i}" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : ''}</div>
+            <label class="row" style="gap:8px;margin:6px 0"><input type="checkbox" data-rk="inst" ${r.inst ? 'checked' : ''} style="width:auto"> 내용에 '(1/5)' 같은 할부 표시가 있으면 걸기</label>
+            <div style="text-align:right"><button class="link exp" data-act="ruledel" data-i="${i}">이 규칙 삭제</button></div>
+          </div>` : ''}</div>`;
+      }).join('') || '<div class="muted" style="padding:8px 0">규칙이 없어요</div>'}
+      <div class="muted" style="font-size:12px;margin-top:8px">혜택을 받으면 실적에서 빠지는 혜택: ${exB.length ? esc(exB.map(b => b.name).join(', ')) : '없음'} <span>(혜택 → 고치기 → 더 자세히에서 바꿔요)</span></div>
+    </div>`;
   };
   const sugg = presetFor(a);
   const pre = CARD_PRESETS.find(p => p.id === cs.preset) || null;
@@ -1321,6 +1357,7 @@ function openCardSettings(id) {
         <div class="field"><label>모든 혜택 합계 월 한도 (원)</label><input id="cs_tc" inputmode="decimal" value="${esc(cs.totalCap ?? '')}" placeholder="없으면 비움"></div>
       </details>
     </div>
+    ${rulesHtml()}
     <div class="card"><h3>카드 기본 설정</h3>
       <div class="grid2">
         <div class="field"><label>실적 기간 시작일</label><input id="cs_sd" inputmode="numeric" value="${esc(cs.perfStartDay || 1)}"><div class="muted">1이면 매월 1일~말일</div></div>
@@ -1349,8 +1386,17 @@ function openCardSettings(id) {
         let v = inp.value.trim();
         if (['value', 'cap', 'minPerf', 'maxCount', 'minAmt'].includes(k)) v = v === '' ? null : Number(String(v).replace(/,/g, ''));
         if (k === 'capTiers' || k === 'countTiers') { v = parseTiers(v); if (!v.length) v = null; }
-        if (k === 'base') v = !!v;
+        if (k === 'base' || k === 'perfEx') v = !!v;
         b[k] = v;
+      });
+    });
+    el.querySelectorAll('[data-rule]').forEach(box => {
+      cs.perfRulesCustom = true;
+      const r = cs.perfRules[+box.dataset.rule];
+      box.querySelectorAll('[data-rk]').forEach(inp => {
+        const k = inp.dataset.rk;
+        if (inp.type === 'checkbox') r[k] = inp.checked;
+        else r[k] = inp.value.trim();
       });
     });
   };
@@ -1359,6 +1405,12 @@ function openCardSettings(id) {
   el.addEventListener('change', e => { if (e.target.matches('[data-grp]')) redraw(); });
   el._local = {
     bentoggle: t => { if (t.closest('input,select,button:not([data-act=bentoggle])')) return; const i = +t.dataset.i; readForm(); opened.has(i) ? opened.delete(i) : opened.add(i); redraw(); },
+    ruletog: t => { readForm(); cs.perfRulesCustom = true; const r = cs.perfRules[+t.dataset.i]; r.off = !r.off; redraw(); },
+    ruleopen: t => { readForm(); const i = +t.dataset.i; ruleOpen.has(i) ? ruleOpen.delete(i) : ruleOpen.add(i); redraw(); },
+    rulecatopen: t => { readForm(); const i = +t.dataset.i; ruleCat.has(i) ? ruleCat.delete(i) : ruleCat.add(i); redraw(); },
+    rulecat: t => { readForm(); cs.perfRulesCustom = true; const r = cs.perfRules[+t.dataset.i]; r.cats = r.cats || []; const v = t.dataset.v; r.cats = r.cats.includes(v) ? r.cats.filter(x => x !== v) : [...r.cats, v]; redraw(); },
+    ruleadd: () => { readForm(); cs.perfRulesCustom = true; cs.perfRules = cs.perfRules || []; cs.perfRules.push({ reason: '', keywords: '', cats: [] }); ruleOpen.add(cs.perfRules.length - 1); redraw(); },
+    ruledel: t => { readForm(); cs.perfRulesCustom = true; const i = +t.dataset.i; if (!confirm(`'${cs.perfRules[i].reason || '이 규칙'}'을 지울까요?`)) return; cs.perfRules.splice(i, 1); ruleOpen.clear(); ruleCat.clear(); redraw(); },
     bencatopen: t => { const i = +t.dataset.i; readForm(); catOpen.has(i) ? catOpen.delete(i) : catOpen.add(i); redraw(); },
     benadd: () => { readForm(); cs.benefits.push({ name: '', type: 'rate', value: null, cap: null, minPerf: null, cats: [], keywords: '' }); opened.add(cs.benefits.length - 1); redraw(); },
     bendel: t => { readForm(); const i = +t.dataset.i; if (!confirm(`'${cs.benefits[i].name || '이 혜택'}'을 지울까요?`)) return; cs.benefits.splice(i, 1); opened.clear(); catOpen.clear(); redraw(); },
