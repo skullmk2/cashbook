@@ -648,3 +648,85 @@ export function spendByAssetType(list, assets, from, to, exclude) {
   }
   return out;
 }
+
+// ---------------- 카드사 앱 이용내역 캡처(글자 인식) 읽기 ----------------
+// 삼성·현대·KB·신한 앱 목록 모양을 읽어 [{date, time, merchant, amt, card, cancel, foreign}] 로 돌려줌
+const CL_NOISE = /^(카드이용내역|카드이용내역\(매출전표\)|최근 이용 내역|이용내역 조회|이용수단|KB국민카드 전체.*|분할납부.*|닫기|신한 슈퍼SOL.*|이용내역 확인할 수 있어요!?|LINK|오늘|어제|전표미매입|매출전표 접수.*|자동납부|포인트사용|SOL페이|신한슈퍼SOL|미국|일본|해외|LTE|5G|Wi-?Fi|[<>‹›×✕]|\d{1,2}월\s*▾?|.*더보기.*|검색|필터|전체|일시불|할부|신용|체크)$/i;
+const CL_NOISE_PART = /^(·|\||ㅣ)\s*/;
+export function parseCardList(text, today = todayStr()) {
+  const raw = String(text || '').replace(/\r/g, '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const out = [];
+  let curDate = null, cur = null;
+  const yearFor = (mo, d) => {
+    const y = +today.slice(0, 4);
+    return `${y}-${pad(mo)}-${pad(d)}` > today ? y - 1 : y;
+  };
+  const push = () => {
+    if (cur && cur.merchant && cur.amt != null) out.push(cur);
+    cur = null;
+  };
+  const amtOnly = /^(-?\d{1,3}(?:,\d{3})+|-?\d+)\s?원$/;
+  const tailAmt = /^(.*\S)\s+(-?\d{1,3}(?:,\d{3})+|-?\d+)\s?원$/;
+  const fullDate = /(20\d{2}|\d{2})\.\s?(\d{1,2})\.\s?(\d{1,2})\.?/;
+  const timeRe = /(?:^|\s)(\d{1,2}):(\d{2})(?!\d)/;
+  for (let L of raw) {
+    // 머리줄 날짜: "12월 20일 일요일", "12월21일", "12. 22(화) · 오늘"
+    let m = L.match(/^(\d{1,2})월\s?(\d{1,2})일(\s?[월화수목금토일]요일)?$/) || L.match(/^(\d{1,2})\.\s?(\d{1,2})\s?\([월화수목금토일]\)(\s?·\s?(오늘|어제))?$/);
+    if (m) { push(); curDate = `${yearFor(+m[1], +m[2])}-${pad(+m[1])}-${pad(+m[2])}`; continue; }
+    if (/^거래\s?취소$|^취소$|승인취소/.test(L)) { if (cur) cur.cancel = true; else if (out.length) out[out.length - 1].cancel = true; continue; }
+    if (/^-?[\d,.]+\s?(USD|JPY|EUR|CNY|VND|GBP)$/i.test(L)) { if (cur) cur.foreign = L; continue; }
+    if (amtOnly.test(L)) {
+      const v = +L.replace(/[^\d-]/g, '');
+      if (cur && cur.merchant && cur.amt == null) cur.amt = v; // 가맹점 다음 금액
+      continue; // 가맹점 없는 금액(기간 합계 등)은 버림
+    }
+    // 시각·날짜가 있는 줄 (메타)
+    const fd = L.match(fullDate), tm = L.match(timeRe);
+    const metaish = /일시불|할부|신용|체크|본인|가족|\||·|ㅣ/.test(L);
+    if ((fd || tm) && (metaish || fd) && !/^\d{1,2}:\d{2}$/.test(L)) {
+      if (!cur) cur = { _date: curDate };
+      if (fd) { const y = fd[1].length === 2 ? 2000 + +fd[1] : +fd[1]; cur.date = `${y}-${pad(+fd[2])}-${pad(+fd[3])}`; }
+      if (tm) cur.time = `${pad(+tm[1])}:${tm[2]}`;
+      // 카드 이름 조각: 시각 뒤 '·' 로 나뉜 조각 중 카드처럼 보이는 것
+      const parts = L.split(/\s*[·|ㅣ]\s*/).map(x => x.trim()).filter(Boolean);
+      const cardPart = parts.find(x => /카드|ZERO|Edition|네이버|본인\s?\d|가족|체크카|\(\d{3,4}\*?\)/i.test(x) && !/일시불|할부/.test(x));
+      if (cardPart) cur.card = cardPart;
+      cur.meta = true;
+      continue;
+    }
+    if (/^\d{1,2}:\d{2}$/.test(L) || /^\d{1,3}%?$/.test(L)) continue; // 상태바 시각·배지 숫자
+    if (CL_NOISE.test(L)) continue;
+    if (/\d\s*~\s*\d|~\s*\d{1,2}월/.test(L)) continue; // 기간 표시 (12월 1일 ~ 12월 22일)
+    // 줄바꿈으로 잘린 영문 가맹점 뒷부분 (ANTHROPIC* CLAUDE S / UB)
+    if (cur && cur.merchant && !cur.meta && /^[A-Z0-9*.]{1,4}$/.test(L)) { cur.merchant += L; continue; }
+    // 카드 이름만 있는 줄 (KB: "KB 모두의카드 체크카드(7005)")
+    if (/카드.*\(\d{3,4}\*?\)$|체크카\(\d{3,4}\)/.test(L) && cur && cur.merchant) { cur.card = L; continue; }
+    if (CL_NOISE_PART.test(L)) {
+      const rest = L.replace(CL_NOISE_PART, '');
+      if (/^(자동납부|포인트사용|SOL페이|신한슈퍼SOL)/.test(rest)) continue;
+    }
+    // 가맹점 (끝에 금액이 붙어 있으면 나눔)
+    let name = L, amt = null;
+    const ta = L.match(tailAmt);
+    if (ta) { name = ta[1]; amt = +ta[2].replace(/,/g, ''); }
+    name = name.replace(/\s+\[?N\]?$/, '').replace(/\s*[|·]\s*$/, '').trim();
+    if (!/[가-힣A-Za-z]/.test(name)) continue;
+    if (cur && cur.merchant && !cur.meta && cur.amt == null && !ta) { cur.merchant += (/[A-Za-z]$/.test(cur.merchant) && /^[A-Za-z]/.test(name) ? '' : ' ') + name; continue; }
+    if (cur && cur.merchant) push();
+    if (!cur) cur = { _date: curDate };
+    if (!cur.merchant) cur.merchant = name; else { push(); cur = { merchant: name, _date: curDate }; }
+    if (amt != null && cur.amt == null) cur.amt = amt;
+    // 이미 금액만 먼저 읽힌 경우(cur.amt) 그대로 둠
+  }
+  push();
+  return out.map(e => ({
+    date: e.date || e._date || today,
+    time: e.time || null,
+    merchant: e.merchant.replace(/_\d+$/, '').replace(/\s{2,}/g, ' ').trim(),
+    rawMerchant: e.merchant,
+    amt: e.amt,
+    card: e.card || '',
+    cancel: !!e.cancel,
+    foreign: e.foreign || '',
+  }));
+}

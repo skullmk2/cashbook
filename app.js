@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=32';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=32';
+import * as C from './core.js?v=33';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=33';
 
 const { won, esc, pad, rid } = C;
 
@@ -231,6 +231,13 @@ if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(e => console.warn('서비스 워커 등록 실패', e)));
 }
 
+// 단축어가 보낸 글자 (?import=...)
+try {
+  const qs = new URLSearchParams(location.search);
+  const imp = qs.get('import');
+  if (imp) { S.pendingImport = imp; history.replaceState(null, '', location.pathname); }
+} catch (e) { /* 무시 */ }
+
 getRedirectResult(auth).catch(e => renderLogin('로그인 실패: ' + (e.code || e.message)));
 
 onAuthStateChanged(auth, user => {
@@ -300,6 +307,7 @@ function render() {
   if (S._keepScroll) window.scrollTo(0, y);
   S._keepScroll = false;
   refreshSheets();
+  if (S.pendingImport) { const t = S.pendingImport; S.pendingImport = null; setTimeout(() => openCardImport(t), 50); }
 }
 
 // 열린 시트 중 데이터 기반 시트는 다시 그림
@@ -1409,6 +1417,7 @@ function viewMore() {
       <button class="mi" data-act="assetmgr"><span class="ic">🏦</span>자산 관리<span class="arrow">›</span></button>
       <button class="mi" data-act="favmgr"><span class="ic">⭐</span>자주 쓰는 내역<span class="arrow">›</span></button>
       <button class="mi" data-act="replace"><span class="ic">🔁</span>내용 찾아 바꾸기<span class="arrow">›</span></button>
+      <button class="mi" data-act="cardimp"><span class="ic">🧾</span>카드 이용내역 캡처로 넣기<span class="arrow">›</span></button>
       <button class="mi" data-act="import"><span class="ic">📥</span>가져오기<span class="arrow">›</span></button>
       <button class="mi" data-act="export"><span class="ic">📤</span>내보내기 / 백업<span class="arrow">›</span></button>
     </div>
@@ -1516,6 +1525,8 @@ async function quickPaste() {
   el._local = { pgo: () => { const v = el.querySelector('#ptext').value; closeSheet(); pasteParse(v); } };
 }
 function pasteParse(text) {
+  const rows = C.parseCardList(text);
+  if (rows.length >= 2 || (rows.length === 1 && rows[0].card)) return openCardImport(text);
   const p = C.parseNotification(text);
   if (!p || p.amt == null) { const q = C.parseQuickText(text); if (q && q.amt != null) return openEntry(null, presetFromMemo(q.m, q.amt)); toast('금액을 못 찾았어요'); return; }
   p.raw = text;
@@ -1525,6 +1536,134 @@ function pasteParse(text) {
   pre.note = `붙여넣은 내용에서 읽었어요${p.cancel ? ' (취소 → 마이너스로 입력)' : ''}. 맞는지 확인하고 저장하세요.`;
   openEntry(null, pre);
 }
+// ---------------- 카드 이용내역 캡처로 넣기 ----------------
+const cardKey = s => String(s || '').toLowerCase().replace(/\.{2,}|…/g, '').replace(/\s+/g, '');
+function cardAssetFor(label) {
+  const map = S.cfg.cardMap || {};
+  const key = cardKey(label);
+  if (!key) return map[''] || null;
+  let best = null, bl = 0;
+  for (const [k, v] of Object.entries(map)) {
+    if (!k || !S.amap.get(v)) continue;
+    if ((key.startsWith(k) || k.startsWith(key)) && k.length > bl) { best = v; bl = k.length; }
+  }
+  if (best) return best;
+  // 자산 이름으로 추측 (ZERO→제로, 이름 조각이 모두 들어 있으면)
+  const norm = key.replace(/zero/g, '제로');
+  const cands = activeAssets().filter(a => ['credit', 'check'].includes(a.type));
+  const hit = cands.filter(a => { const parts = a.name.toLowerCase().split(/[_\s]+/).filter(Boolean); return parts.length && parts.every(p => norm.includes(p)); });
+  return hit.length === 1 ? hit[0].id : null;
+}
+const CI_RULES = [
+  [/택시|카카오t|우버|타다/i, '교통/차량', '택시비'],
+  [/후불교통|버스|지하철|코레일|ktx|srt/i, '교통/차량', null],
+  [/씨유|\bcu\b|\(cu\)|gs25|지에스25|세븐일레븐|이마트24|미니스톱/i, '마트/편의점', null],
+  [/스타벅스|투썸|폴바셋|폴 바셋|매머드|메가커피|메가mgc|컴포즈|이디야|빽다방|할리스|커피|카페/i, '카페', null],
+  [/버거킹|맥도날드|롯데리아|맘스터치|kfc|서브웨이/i, '식비', null],
+  [/메가박스|cgv|롯데시네마/i, '문화생활', null],
+  [/안과|치과|의원|병원|약국|한의원|피부과|정형외과|내과/i, '의료', null],
+];
+function merchantCore(m) { return String(m || '').replace(/\(주\)|주식회사|㈜/g, '').replace(/\(.*?\)/g, '').split(/[\s\-_]+/).filter(Boolean)[0] || ''; }
+function guessForMerchant(m) {
+  const mm = S.cfg.merchantMap || {};
+  const key = cardKey(m);
+  if (mm[key]) return { ...mm[key], learned: true };
+  const cats = S.cfg.categories.expense;
+  for (const [re, c, memo] of CI_RULES) if (re.test(m) && cats.includes(c)) return { c, m: memo || m };
+  const core = merchantCore(m);
+  // 결제 대행 이름(네이버페이 등)은 무엇을 샀는지 알 수 없어서 예전 기록으로 추측하지 않음
+  if (core.length >= 2 && !/^(네이버페이|카카오페이|토스|토스페이|페이코|삼성페이|애플페이|인터넷상거래|kg이니시스|nhn|다날|쿠페이|ssgpay|스마일페이|naverpay)$/i.test(core)) {
+    const hit = (S.memoStats || []).find(o => o.k === 'e' && o.m.includes(core) && cats.includes(o.c));
+    if (hit) return { c: hit.c, m: hit.m };
+  }
+  return { c: '', m };
+}
+function openCardImport(text) {
+  let rows = [];
+  let raw = text || '';
+  let defA = (S.cfg.cardMap || {})[''] || null;
+  const markDup = () => {
+    for (const r of rows) {
+      const a = r.a || (r.card ? null : defA);
+      const same = S.all.filter(x => x.k === 'e' && x.t.slice(0, 10) === r.date && x.amt === r.amt);
+      r.dup = same.some(x => !a || x.a === a) ? 'same' : same.length ? 'maybe' : '';
+      if (r.dup === 'same' && !r._touched) r.on = false;
+    }
+  };
+  const build = () => {
+    rows = C.parseCardList(raw).map(p => {
+      const g = guessForMerchant(p.merchant);
+      return { ...p, a: p.card ? cardAssetFor(p.card) : null, c: g.c || '', m: g.m || p.merchant, on: !p.cancel };
+    });
+    markDup();
+  };
+  if (raw) build();
+  const assetOpts = sel => `<option value="">카드 고르기</option>` + activeAssets().filter(a => ['credit', 'check', 'pay', 'cash', 'bank'].includes(a.type)).map(a => `<option value="${a.id}" ${sel === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+  const catOpts = sel => `<option value="">분류</option>` + S.cfg.categories.expense.map(c => `<option ${sel === c ? 'selected' : ''}>${esc(c)}</option>`).join('');
+  const draw = () => {
+    if (!rows.length) {
+      return `<div class="card"><div class="muted" style="margin-bottom:8px">카드사 앱 이용내역 캡처에서 글자를 복사해 붙여넣으세요. (사진 앱에서 캡처를 열고 글자를 길게 눌러 전체 선택 → 복사)</div>
+        <textarea id="ci_text" rows="8" placeholder="카드이용내역&#10;12월 20일 일요일&#10;이마트24 강서금란점&#10;2,500 원&#10;26.12.20 19:49 | 일시불">${esc(raw)}</textarea>
+        <div class="row" style="gap:8px;margin-top:10px"><button class="btn sub" data-act="ci_clip">클립보드에서 붙여넣기</button><button class="btn grow" data-act="ci_read">읽기</button></div>
+        ${raw ? '<div class="muted" style="margin-top:8px">읽은 결제가 없어요. 글자가 제대로 복사됐는지 확인해 주세요.</div>' : ''}</div>`;
+    }
+    const noCard = rows.some(r => !r.card);
+    const n = rows.filter(r => r.on).length;
+    return `<div class="card"><div class="row between"><b>${rows.length}건 읽었어요</b><button class="link" data-act="ci_again">다시 붙여넣기</button></div>
+      ${noCard ? `<div class="field" style="margin-top:8px"><label>카드 이름이 없는 줄의 카드</label><select id="ci_def">${assetOpts(defA)}</select></div>` : ''}
+      <div class="muted" style="font-size:12px;margin-top:6px">이미 가계부에 있는 결제와 거래취소는 체크를 빼뒀어요. 분류·내용은 예전 기록을 보고 채웠어요.</div></div>
+      <div class="card">${rows.map((r, i) => `<div class="catrow" style="${r.on ? '' : 'opacity:.55'}">
+        <div class="row" style="gap:10px;align-items:flex-start">
+          <button class="cbox ${r.on ? 'on' : ''}" data-act="ci_tog" data-i="${i}" style="flex:none;margin-top:2px">${r.on ? '✓' : ''}</button>
+          <div class="grow" style="min-width:0">
+            <div class="row between"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.merchant)}</span><b class="num" style="flex:none;margin-left:8px">${won(r.amt)}</b></div>
+            <div class="muted" style="font-size:12px">${r.date.slice(5).replace('-', '/')}${r.time ? ' ' + r.time : ''}${r.card ? ' · ' + esc(r.card) : ''}${r.foreign ? ' · ' + esc(r.foreign) : ''}${r.cancel ? ' · <span class="exp">거래취소</span>' : ''}${r.dup === 'same' ? ' · <span class="exp">이미 있음</span>' : r.dup === 'maybe' ? ' · 같은 날 같은 금액 있음' : ''}</div>
+            <input class="ci_m" data-i="${i}" value="${esc(r.m)}" placeholder="내용" style="margin-top:6px">
+            <div class="grid2" style="margin-top:6px"><select class="ci_c" data-i="${i}">${catOpts(r.c)}</select><select class="ci_a" data-i="${i}">${assetOpts(r.a || (r.card ? '' : defA))}</select></div>
+          </div></div></div>`).join('')}</div>
+      <button class="btn block" data-act="ci_save" ${n ? '' : 'disabled'}>선택한 ${n}건 저장</button>
+      <div style="height:20px"></div>`;
+  };
+  const el = openSheet('카드 이용내역 넣기', draw, null, { full: true });
+  const redraw = () => { const b = el.querySelector('.sheetbody'); const st = b.scrollTop; b.innerHTML = draw(); b.scrollTop = st; };
+  el.addEventListener('input', e => { const t = e.target; if (t.classList.contains('ci_m')) { rows[+t.dataset.i].m = t.value; rows[+t.dataset.i]._touched = true; } if (t.id === 'ci_text') raw = t.value; });
+  el.addEventListener('change', e => {
+    const t = e.target;
+    if (t.classList.contains('ci_c')) { rows[+t.dataset.i].c = t.value; rows[+t.dataset.i]._touched = true; }
+    if (t.classList.contains('ci_a')) { rows[+t.dataset.i].a = t.value || null; markDup(); redraw(); }
+    if (t.id === 'ci_def') { defA = t.value || null; markDup(); redraw(); }
+  });
+  el._local = {
+    ci_read: () => { const ta = el.querySelector('#ci_text'); if (ta) raw = ta.value; build(); redraw(); },
+    ci_clip: async () => { try { raw = await navigator.clipboard.readText(); } catch { toast('클립보드를 못 읽었어요. 직접 붙여넣어 주세요'); return; } build(); redraw(); },
+    ci_again: () => { rows = []; raw = ''; redraw(); },
+    ci_tog: t => { const r = rows[+t.dataset.i]; r.on = !r.on; r._touched = true; redraw(); },
+    ci_save: async () => {
+      const pick = rows.filter(r => r.on);
+      const miss = pick.filter(r => !(r.a || (!r.card && defA)));
+      if (miss.length) { toast(`카드를 골라주세요 (${miss.length}건)`); return; }
+      const recs = pick.map(r => {
+        const rec = { id: rid(), t: `${r.date} ${r.time || '12:00'}`, k: 'e', amt: r.amt, a: r.a || defA, m: (r.m || r.merchant).trim(), src: 'card' };
+        if (r.c) rec.c = r.c;
+        if (rec.m !== r.merchant) rec.x = r.merchant;
+        return rec;
+      });
+      // 배우기: 카드 이름 → 자산, 가맹점 → 분류·내용
+      const cm = { ...(S.cfg.cardMap || {}) }, mm = { ...(S.cfg.merchantMap || {}) };
+      for (const r of pick) {
+        const a = r.a || defA;
+        if (r.card && a) cm[cardKey(r.card)] = a;
+        if (r.c || (r.m && r.m.trim() !== r.merchant)) mm[cardKey(r.merchant)] = { c: r.c || '', m: (r.m || r.merchant).trim() };
+      }
+      if (defA) cm[''] = defA;
+      S.cfg.cardMap = cm; S.cfg.merchantMap = mm;
+      closeSheet();
+      await addRecords(recs);
+      saveCfg().catch(console.error);
+    },
+  };
+}
+
 function openFavPick() {
   const favs = S.cfg.favorites || [];
   if (!favs.length) { toast('입력 화면에서 ⭐ 를 눌러 자주 쓰는 내역을 추가하세요'); return; }
@@ -2633,6 +2772,7 @@ document.addEventListener('click', async e => {
     case 'budget': openBudget(); break;
     case 'budedit': openBudgetEdit(t.dataset.id); break;
     case 'catmgr': openCatMgr(); break;
+    case 'cardimp': openCardImport(''); break;
     case 'favmgr': openFavMgr(); break;
     case 'replace': openReplace(); break;
     case 'pick': openPicker(t.dataset.k, !!t.dataset.y); break;
