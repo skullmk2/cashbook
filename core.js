@@ -193,6 +193,11 @@ export function benefitMatches(b, r) {
   if (cats.includes(r.c)) return true;
   return kws.some(k => memo.includes(k));
 }
+export function benefitExcluded(cs, r) {
+  if ((cs.exCats || []).includes(r.c)) return true;
+  const exKw = splitKw(cs.exKeywords);
+  return exKw.length > 0 && exKw.some(k => ((r.m || '') + ' ' + (r.x || '')).toLowerCase().includes(k));
+}
 export function benefitOn(b, cs) {
   if (!b.group) return true;
   return String((cs.choices || {})[b.group] ?? '') === String(b.choice);
@@ -213,10 +218,9 @@ export function benefitLimits(b, prevPerf) {
 // 결과: total = 할인 합계, point = 적립 합계, perk = 기타 혜택(멤버십 등) 금액
 export function calcBenefits(list, card, period, prevPerf) {
   const cs = card.card || {};
-  const exCats = cs.exCats || [];
-  const exKw = splitKw(cs.exKeywords);
-  const txs = list.filter(r => r.k === 'e' && r.a === card.id && r.amt > 0 && r.t.slice(0, 10) >= period[0] && r.t.slice(0, 10) <= period[1] && !exCats.includes(r.c)
-    && !(exKw.length && exKw.some(k => ((r.m || '') + ' ' + (r.x || '')).toLowerCase().includes(k))))
+  // 카드의 '혜택 계산에서 빼는 분류·키워드'는 직접 혜택을 고른 결제(r.ben)에는 적용하지 않음
+  const txs = list.filter(r => r.k === 'e' && r.a === card.id && r.amt > 0 && r.t.slice(0, 10) >= period[0] && r.t.slice(0, 10) <= period[1]
+    && ((r.ben && r.ben !== '-') || !benefitExcluded(cs, r)))
     .sort((x, y) => (x.t < y.t ? -1 : x.t > y.t ? 1 : 0));
   const claimed = new Set();
   const rows = [];
@@ -262,6 +266,7 @@ export function calcBenefits(list, card, period, prevPerf) {
 // 입력 화면용: 내용·분류로 맞는 혜택 이름 추측
 export function guessBenefit(card, r) {
   const cs = card.card || {};
+  if (benefitExcluded(cs, r)) return null;
   for (const b of cs.benefits || []) {
     if (b.base || b.type === 'monthly' || !benefitOn(b, cs)) continue;
     if (!(b.cats || []).length && !String(b.keywords || '').trim()) continue;

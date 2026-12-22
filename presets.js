@@ -115,13 +115,12 @@ export const CARD_PRESETS = [
   },
   {
     id: 'shinhanMain',
-    rev: 3, // 3: 상품권 구매도 실적에 포함 (사용자 확인)
+    rev: 4, // 3: 상품권 구매도 실적에 포함, 4: 상품권도 적립 대상 (사용자가 매달 적립 확인)
     perfRules: GEN_RULES.filter(r => r.reason !== '상품권 구매'),
     name: '신한카드 주거래 신용',
     match: ['신한'],
-    note: '전월 30만원 이상, 신한은행 결제계좌 기준. 마이신한포인트 월 최대 5만. 상품권은 실적엔 들어가고 적립은 제외.',
+    note: '전월 30만원 이상, 신한은행 결제계좌 기준. 마이신한포인트 월 최대 5만. 상품권도 실적·적립 모두 들어가요.',
     goals: [300000],
-    exCats: ['상품권'],
     totalCap: 50000,
     benefits: [
       { name: '쇼핑 2%', kind: 'point', type: 'rate', value: 2, minPerf: 300000, keywords: '이마트, 롯데마트, 홈플러스, 백화점, 11번가, G마켓, 지마켓, 옥션, 쿠팡', exKeywords: '쿠팡이츠, 이마트24' },

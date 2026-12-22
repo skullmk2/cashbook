@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=36';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=36';
+import * as C from './core.js?v=37';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=37';
 
 const { won, esc, pad, rid } = C;
 
@@ -1920,10 +1920,14 @@ function openEntry(tx, preset = {}) {
     const sel = touched.ben ? (f.ben || null) : guess;
     const base = st.rows.find(r => r.b.base);
     const rows = st.rows.filter(r => !r.b.base && r.b.type !== 'monthly');
+    const tc = Number(cs.totalCap) || 0;
+    const usedKind = k => st.rows.filter(x => x.kind === k).reduce((s2, x) => s2 + x.amt, 0);
+    const tcLeft = r => (tc ? Math.max(0, tc - usedKind(r.kind)) : Infinity);
     const left = r => {
       if (!r.active) return '실적 미달';
       if (r.maxCount) { const used = r.items.filter(i => i.v > 0).length; return used >= r.maxCount ? '다 씀' : `${r.maxCount - used}회 남음`; }
       if (r.cap) return r.amt >= r.cap ? '다 씀' : `${won(r.cap - r.amt)} 남음`;
+      if (tc) return tcLeft(r) <= 0 ? '다 씀' : `합계 ${won(tcLeft(r))} 남음`;
       return '한도 없음';
     };
     const expect = r => {
@@ -1932,6 +1936,7 @@ function openEntry(tx, preset = {}) {
       if (r.b.type === 'fixed') { if (r.maxCount && r.items.filter(i => i.v > 0).length >= r.maxCount) return 0; return Math.min(Number(r.b.value) || 0, amt); }
       let v = Math.floor(amt * (Number(r.b.value) || 0) / 100);
       if (r.cap) v = Math.max(0, Math.min(v, r.cap - r.amt));
+      if (tc) v = Math.max(0, Math.min(v, tcLeft(r)));
       return v;
     };
     const chip = (name, label, sub, dim) => `<button class="chip benchip ${sel === name || (!sel && name === '-' && touched.ben) ? 'on' : ''}" style="${dim && sel !== name ? 'opacity:.5' : ''}" data-act="e_ben" data-v="${esc(name)}">${esc(label)}${sub ? `<small>${esc(sub)}</small>` : ''}</button>`;
@@ -1939,7 +1944,9 @@ function openEntry(tx, preset = {}) {
     const ex = expect(selRow);
     const kindWord = selRow && selRow.kind === 'point' ? '적립' : '할인';
     let note = '';
-    if (selRow && Number(selRow.b.minAmt) > 0 && Number.isFinite(amt) && amt > 0 && amt < Number(selRow.b.minAmt)) note = `${won(selRow.b.minAmt)}원 이상 결제만 ${kindWord}돼요`;
+    const exByCard = C.benefitExcluded(cs, { m: f.m, x: f.x, c: f.c });
+    if (exByCard && !touched.ben) note = '이 결제는 카드의 혜택 계산에서 빼는 분류·키워드에 걸려서 자동으로는 혜택을 안 붙였어요. 혜택을 직접 고르면 그대로 계산돼요.';
+    else if (selRow && Number(selRow.b.minAmt) > 0 && Number.isFinite(amt) && amt > 0 && amt < Number(selRow.b.minAmt)) note = `${won(selRow.b.minAmt)}원 이상 결제만 ${kindWord}돼요`;
     else if (selRow && ex > 0) note = `이번 ${kindWord} 예상 ${won(ex)}원`;
     else if (selRow && !selRow.active) note = `지난 실적 ${won(st.prevPerf)}원이라 이번 기간엔 ${kindWord}이 없어요`;
     return `<div class="erow erow2"><span class="elabel">혜택</span><div class="ecol">
