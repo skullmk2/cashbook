@@ -115,11 +115,11 @@ export const CARD_PRESETS = [
   },
   {
     id: 'shinhanMain',
-    rev: 2,
-    perfRules: GEN_RULES,
+    rev: 3, // 3: 상품권 구매도 실적에 포함 (사용자 확인)
+    perfRules: GEN_RULES.filter(r => r.reason !== '상품권 구매'),
     name: '신한카드 주거래 신용',
     match: ['신한'],
-    note: '전월 30만원 이상, 신한은행 결제계좌 기준. 마이신한포인트 월 최대 5만. 상품권은 적립 제외.',
+    note: '전월 30만원 이상, 신한은행 결제계좌 기준. 마이신한포인트 월 최대 5만. 상품권은 실적엔 들어가고 적립은 제외.',
     goals: [300000],
     exCats: ['상품권'],
     totalCap: 50000,
