@@ -1,5 +1,5 @@
 // 가계부 오프라인 캐시: 화면 파일을 폰에 저장해서 인터넷이 약해도 바로 열리게 함
-const CACHE = 'cashbook-shell-v1';
+const CACHE = 'cashbook-shell-v2';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
@@ -18,6 +18,7 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   const same = url.origin === self.location.origin;
   if (!same && !isLib(url)) return; // 로그인·데이터(Firebase) 요청은 건드리지 않음
+  if (same && url.pathname.endsWith('/version.json')) return; // 버전 확인은 항상 인터넷에서
   e.respondWith((async () => {
     const c = await caches.open(CACHE);
     const net = fetch(req).then(res => { if (res && (res.ok || res.type === 'opaque')) c.put(req, res.clone()); return res; }).catch(() => null);

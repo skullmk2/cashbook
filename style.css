@@ -363,3 +363,5 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .cbar > i { display: block; height: 100%; border-radius: 3px; background: currentColor; }
 .cgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .cgrid .ctile { margin-top: 8px; }
+.cset { flex: none; border: 0; background: var(--bg); color: var(--sub); font-size: 12px; padding: 4px 9px; border-radius: 999px; cursor: pointer; }
+.cset:active { opacity: .7; }

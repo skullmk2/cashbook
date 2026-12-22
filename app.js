@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=39';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=39';
+import * as C from './core.js?v=40';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=40';
 
 const { won, esc, pad, rid } = C;
 
@@ -63,7 +63,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 39, APP_DATE = '2026-12-22';
+const APP_VER = 40, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 
 function defaultCfg() {
@@ -143,6 +143,34 @@ function backupCards(cfg) {
   setDoc(bakRef(), upd, { merge: true }).catch(e => console.warn('카드 혜택 백업 실패', e));
 }
 window.addEventListener('unhandledrejection', e => { if (e.reason && e.reason.message === 'stale') e.preventDefault(); }); // 옛 버전 저장 막힘은 안내만
+function devName() {
+  const u = navigator.userAgent;
+  const d = /iPhone/.test(u) ? '아이폰' : /iPad/.test(u) ? '아이패드' : /Android/.test(u) ? '안드로이드' : 'PC';
+  const app = (navigator.standalone || matchMedia('(display-mode: standalone)').matches) ? ' 홈화면 앱' : '';
+  return d + app;
+}
+function writeStamp(prev) {
+  return { appVer: APP_VER, wseq: ((prev && prev.wseq) || 0) + 1, lastWrite: { ver: APP_VER, dev: devName(), at: new Date().toISOString() } };
+}
+// 새 버전이 올라왔는지 확인 → 있으면 바로 새로고침 (홈 화면 앱이 옛 버전으로 계속 떠 있는 것 방지)
+async function checkNewVersion() {
+  try {
+    const r = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const { v } = await r.json();
+    if (Number(v) > APP_VER) autoReload(`v${v}`);
+  } catch (e) { /* 오프라인이면 다음에 */ }
+}
+function autoReload(why) {
+  let last = 0; try { last = +sessionStorage.getItem('cb_reload') || 0; } catch (e) { /* 무시 */ }
+  if (Date.now() - last < 60000) return; // 1분 안에 또 새로고침하지 않음 (무한 반복 방지)
+  try { sessionStorage.setItem('cb_reload', String(Date.now())); } catch (e) { /* 무시 */ }
+  console.log('새 버전으로 새로고침', why);
+  hardReload();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkNewVersion(); });
+window.addEventListener('pageshow', () => checkNewVersion());
+checkNewVersion();
 function staleMsg() { toast(`새 버전(${S.metaVer})이 있어요. 새로고침한 뒤 저장해주세요`); }
 async function hardReload() {
   try { const ks = await caches.keys(); await Promise.all(ks.map(k => caches.delete(k))); } catch (e) { /* 무시 */ }
@@ -181,7 +209,9 @@ async function saveCfg() {
       const mv = m && m.exists() ? (m.data().minVer || 0) : 0;
       if (mv > APP_VER) { S.metaVer = mv; throw Object.assign(new Error('stale'), { stale: true }); }
       const snap = await tr.get(cfgRef());
-      merged = mergeCfg(base, local, snap.exists() ? snap.data() : null);
+      const server = snap.exists() ? snap.data() : null;
+      merged = mergeCfg(base, local, server);
+      Object.assign(merged, writeStamp(server)); // 서버 규칙: 버전 39 이상 + 저장 순번이 맞아야 저장됨
       tr.set(cfgRef(), merged);
     });
     S.cfg = Object.assign(defaultCfg(), jclone(merged));
@@ -193,7 +223,7 @@ async function saveCfg() {
     console.warn('설정 합쳐 저장 실패, 바꾼 항목만 저장', e);
     const part = {};
     for (const k of Object.keys(local)) if (!base || !jsame(local[k], base[k])) part[k] = local[k];
-    if (Object.keys(part).length) await setDoc(cfgRef(), part, { merge: true });
+    if (Object.keys(part).length) await setDoc(cfgRef(), { ...part, ...writeStamp(base) }, { merge: true });
   }
 }
 
@@ -316,6 +346,7 @@ onAuthStateChanged(auth, user => {
     S.metaVer = mv;
     const was = S.stale;
     S.stale = mv > APP_VER;
+    if (S.stale) autoReload(`meta ${mv}`);
     if (!S.stale && mv < APP_VER && !snap.metadata.fromCache) setDoc(metaRef(), { minVer: APP_VER, at: new Date().toISOString() }, { merge: true }).catch(e => console.warn('버전 기록 실패', e));
     if (was !== S.stale && S.cfgLoaded && S.monthsLoaded) render();
   }, e => console.warn('버전 정보를 못 읽었어요', e)));
@@ -1204,7 +1235,7 @@ function viewCards() {
       nearPay && a.type === 'credit' ? `<button class="btn sm sub" data-act="cardpay" data-id="${a.id}">카드값 결제 입력</button>` : '',
     ].filter(Boolean).join('');
     return `<div class="card ccard" data-act="carddetail" data-id="${a.id}">
-      <div class="row between" style="align-items:baseline"><div class="row" style="gap:6px;min-width:0"><b class="cname">${esc(a.name)}</b><button class="link" data-act="cardset" data-id="${a.id}">설정</button></div><div style="white-space:nowrap">${payTxt}</div></div>
+      <div class="row between" style="align-items:baseline"><div class="row" style="gap:6px;min-width:0"><b class="cname">${esc(a.name)}</b><button class="cset" data-act="cardset" data-id="${a.id}" aria-label="${esc(a.name)} 설정">⚙︎ 설정</button></div><div style="white-space:nowrap">${payTxt}</div></div>
       ${perfBox}
       <div class="cgrid">${benTile}${prevTile}</div>
       ${btns ? `<div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">${btns}</div>` : ''}
@@ -1635,6 +1666,7 @@ function viewMore() {
       <div class="muted">${esc(S.user.email || '')}</div>
       <div class="muted">기록 ${total.toLocaleString()}건 · ${first} 부터</div>
       <div class="muted">앱 버전 ${APP_VER} (${APP_DATE})${S.stale ? ` · <b class="exp">새 버전 ${S.metaVer} 있음</b>` : ''}</div>
+      ${S.cfg.lastWrite ? `<div class="muted">마지막 설정 저장: 버전 ${S.cfg.lastWrite.ver} · ${esc(S.cfg.lastWrite.dev || '')} · ${new Date(S.cfg.lastWrite.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>` : ''}
       <button class="btn sm sub" data-act="logout" style="margin-top:10px">로그아웃</button>
     </div>
   </div>`;
