@@ -4,8 +4,8 @@ import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=41';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=41';
+import * as C from './core.js?v=42';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=42';
 
 const { won, esc, pad, rid } = C;
 
@@ -63,7 +63,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 41, APP_DATE = '2026-12-22';
+const APP_VER = 42, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 
 function defaultCfg() {
@@ -1877,8 +1877,21 @@ function openCardImport(text) {
       if (r.dup === 'same' && !r._touched) r.on = false;
     }
   };
+  let nameCands = null;
+  const knownNames = () => {
+    if (nameCands) return nameCands;
+    const seen = new Set(), xs = [], ms = [];
+    for (const r of S.all) {
+      if (r.k !== 'e') continue;
+      if (r.x && !seen.has(r.x)) { seen.add(r.x); xs.push(r.x); } // 카드 앱에 찍힌 이름 (예전 캡처로 넣은 것)
+      if (r.m && !seen.has(r.m)) { seen.add(r.m); ms.push(r.m); }
+      if (xs.length + ms.length > 8000) break;
+    }
+    return (nameCands = [...xs, ...ms]);
+  };
   const build = () => {
     rows = C.parseCardList(raw).map(p => {
+      if (fromImg) { const f = C.fixOcrName(p.merchant, knownNames()); if (f !== p.merchant) { p.ocrName = p.merchant; p.merchant = f; } }
       const g = guessForMerchant(p.merchant);
       return { ...p, a: p.card ? cardAssetFor(p.card) : null, c: g.c || '', m: g.m || p.merchant, on: !p.cancel };
     });
@@ -1910,6 +1923,7 @@ function openCardImport(text) {
           <div class="grow" style="min-width:0">
             <div class="row between"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.merchant)}</span><b class="num" style="flex:none;margin-left:8px">${won(r.amt)}</b></div>
             <div class="muted" style="font-size:12px">${r.date.slice(5).replace('-', '/')}${r.time ? ' ' + r.time : ''}${r.card ? ' · ' + esc(r.card) : ''}${r.foreign ? ' · ' + esc(r.foreign) : ''}${r.cancel ? ' · <span class="exp">거래취소</span>' : ''}${r.dup === 'same' ? ' · <span class="exp">이미 있음</span>' : r.dup === 'maybe' ? ' · 같은 날 같은 금액 있음' : ''}</div>
+            ${r.ocrName ? `<div class="muted" style="font-size:12px">읽은 글자 '${esc(r.ocrName)}' → 예전 기록 이름으로 바꿨어요</div>` : ''}
             <input class="ci_m" data-i="${i}" value="${esc(r.m)}" placeholder="내용" style="margin-top:6px">
             <div class="grid2" style="margin-top:6px"><select class="ci_c" data-i="${i}">${catOpts(r.c)}</select><select class="ci_a" data-i="${i}">${assetOpts(r.a || (r.card ? '' : defA))}</select></div>
           </div></div></div>`).join('')}</div>

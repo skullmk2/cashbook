@@ -693,6 +693,36 @@ export function normalizeOcrText(text) {
     return L;
   }).filter(Boolean).join('\n');
 }
+// 글자 인식으로 깨진 가게 이름을 예전에 쓴 이름 중 가장 비슷한 것으로 바로잡음
+const ocrNorm = s => String(s || '').toLowerCase().replace(/\(주\)|㈜|주식회사/g, '').replace(/[\s()\[\]{}·.,\-_*~'"`!?:;|/\\<>]/g, '');
+function editDist(a, b) {
+  const m = a.length, n = b.length;
+  if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j), cur = new Array(n + 1);
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i;
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    [prev, cur] = [cur, prev];
+  }
+  return prev[n];
+}
+export function fixOcrName(name, cands) {
+  const q = ocrNorm(name);
+  if (q.length < 3) return name;
+  let best = null, bestS = 0, second = 0;
+  for (const c of cands) {
+    const k = ocrNorm(c);
+    if (k.length < 2) continue;
+    if (k === q) return c;
+    if (Math.abs(k.length - q.length) > Math.max(2, Math.round(q.length * 0.4))) continue;
+    let sc = 1 - editDist(q, k) / Math.max(q.length, k.length);
+    if ((q.length >= 4 || Math.abs(k.length - q.length) <= 2) && q.length >= 3 && (k.includes(q) || q.includes(k))) sc = Math.max(sc, 0.8);
+    if (sc > bestS) { if (!best || ocrNorm(best) !== k) second = bestS; best = c; bestS = sc; }
+    else if (sc > second && ocrNorm(best) !== k) second = sc;
+  }
+  const need = q.length <= 4 ? 0.74 : 0.6;
+  return best && bestS >= need && bestS - second >= 0.08 ? best : name;
+}
 export function parseCardList(text, today = todayStr()) {
   const raw = String(text || '').replace(/\r/g, '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const out = [];
