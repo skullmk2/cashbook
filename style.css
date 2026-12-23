@@ -365,3 +365,13 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .cgrid .ctile { margin-top: 8px; }
 .cset { flex: none; border: 0; background: var(--bg); color: var(--sub); font-size: 12px; padding: 4px 9px; border-radius: 999px; cursor: pointer; }
 .cset:active { opacity: .7; }
+/* 돌아보기 */
+.rvbtn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; text-align: left; background: var(--card); border: 0; border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; cursor: pointer; color: var(--text); font-size: 15px; }
+.rvbtn .muted { font-size: 12px; }
+.rvrow { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.rvrow:last-child { border-bottom: 0; }
+.rvtab { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rvtab th { text-align: right; color: var(--sub); font-weight: 500; padding: 4px 2px; }
+.rvtab th:first-child, .rvtab td:first-child { text-align: left; }
+.rvtab td { text-align: right; padding: 5px 2px; border-top: 1px solid var(--line); }
+.lgd { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }

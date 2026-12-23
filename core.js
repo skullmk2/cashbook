@@ -86,7 +86,19 @@ export function byCategory(list, from, to, kind, exclude) {
 }
 
 // 자산 잔액. 연결계좌가 있는 체크카드의 지출·수입은 연결계좌에서 빠짐
-export function computeBalances(list, assets) {
+// 옛날 기록(먼저 안 불러오는 기간)의 자산별 합계 — 잔액 계산의 출발점
+export function balanceBase(list) {
+  const t = {}, a = {};
+  const add = (o, id, v) => { if (id) o[id] = (o[id] || 0) + v; };
+  for (const r of list) {
+    if (r.k === 'e') add(t, r.a, -r.amt);
+    else if (r.k === 'i') add(t, r.a, r.amt);
+    else if (r.k === 't') { add(t, r.a, -r.amt); add(t, r.to, r.amt); }
+    else if (r.k === 'adj') add(a, r.a, r.amt);
+  }
+  return { t, a };
+}
+export function computeBalances(list, assets, base) {
   const amap = new Map(assets.map(a => [a.id, a]));
   const target = id => {
     const a = amap.get(id);
@@ -99,6 +111,10 @@ export function computeBalances(list, assets) {
     else if (r.k === 'i') add(target(r.a), r.amt);
     else if (r.k === 't') { add(target(r.a), -r.amt); if (r.to) add(target(r.to), r.amt); }
     else if (r.k === 'adj') add(r.a, r.amt);
+  }
+  if (base) {
+    for (const [id, v] of Object.entries(base.t || {})) add(target(id), v);
+    for (const [id, v] of Object.entries(base.a || {})) add(id, v);
   }
   return bal;
 }

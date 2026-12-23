@@ -3,9 +3,10 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRe
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
+  query, where, documentId, getDocsFromCache, getDocsFromServer,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=42';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=42';
+import * as C from './core.js?v=43';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=43';
 
 const { won, esc, pad, rid } = C;
 
@@ -63,8 +64,11 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 42, APP_DATE = '2026-12-22';
+const APP_VER = 43, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
+const monthsCol = () => collection(db, `${userPath()}/months`);
+const oldRef = () => doc(db, `${userPath()}/config/oldsum`);   // 옛날 기록 요약 (잔액 출발점·월 목록)
+const RECENT_MONTHS = 24; // 앱을 열 때 먼저 불러오는 기간 (최근 2년)
 
 function defaultCfg() {
   return {
@@ -99,7 +103,7 @@ function rebuild() {
   arr.sort((a, b) => (a.t < b.t ? 1 : a.t > b.t ? -1 : 0));
   S.all = arr;
   S.amap = new Map(S.cfg.assets.map(a => [a.id, a]));
-  S.bal = C.computeBalances(arr, S.cfg.assets);
+  S.bal = S.oldLoaded ? C.computeBalances(arr, S.cfg.assets) : C.computeBalances(arr, S.cfg.assets, oldsumOk() ? S.oldsum : null);
   S.memoIdx = C.buildMemoIndex(arr.slice(0, 5000));
   S.memoStats = C.buildMemoStats(arr);
 }
@@ -231,7 +235,67 @@ async function saveCfg() {
 async function writeMonth(ym, list) {
   if (list.length) await setDoc(monthRef(ym), { tx: list });
   else await deleteDoc(monthRef(ym));
+  if (ym < S.cutoff) { if (list.length) S.months.set(ym, list); else S.months.delete(ym); touchOld(); }
 }
+
+// ---------- 옛날 기록 나중에 불러오기 ----------
+// 최근 2년은 실시간으로, 그 전은 앱이 뜬 뒤 폰에 저장된 사본(없으면 서버)에서 불러옴.
+// 잔액은 옛날 기록 합계(oldsum)를 출발점으로 써서 옛날 기록을 다 불러오기 전에도 맞게 나옴.
+const dataReady = () => S.cfgLoaded && S.monthsLoaded && (S.oldLoaded || oldsumOk());
+function oldsumOk() { return !!(S.oldsum && S.oldsum.cutoff === S.cutoff && S.oldsum.t); }
+function oldPart() {
+  const out = [], ids = [];
+  for (const [ym, l] of S.months) if (ym < S.cutoff) { ids.push(ym); for (const r of l) out.push(r); }
+  return { list: out, ids: ids.sort() };
+}
+function oldsumNow(rev) {
+  const { list, ids } = oldPart();
+  return { cutoff: S.cutoff, months: ids, n: list.length, rev, ...C.balanceBase(list), at: new Date().toISOString() };
+}
+function oldRevKey() { return `cb_oldrev_${S.user && S.user.uid}`; }
+function loadOld() {
+  if (S.oldP) return S.oldP;
+  S.oldP = (async () => {
+    const q = query(monthsCol(), where(documentId(), '<', S.cutoff));
+    let snap = null, from = 'cache';
+    let myRev = null; try { myRev = localStorage.getItem(oldRevKey()); } catch (e) { /* 무시 */ }
+    try { snap = await getDocsFromCache(q); } catch (e) { snap = null; }
+    const want = (S.oldsum && S.oldsum.months) || null;
+    const have = new Set(snap ? snap.docs.map(d => d.id) : []);
+    const cacheOk = snap && want && S.oldsum.rev && S.oldsum.rev === myRev && want.every(id => have.has(id));
+    if (!cacheOk) {
+      try { snap = await getDocsFromServer(q); from = 'server'; } catch (e) { console.warn('옛날 기록을 서버에서 못 받아 저장된 사본을 써요', e); if (!snap) throw e; }
+    }
+    for (const d of snap.docs) S.months.set(d.id, d.data().tx || []);
+    S.oldLoaded = true;
+    // 요약 맞추기: 없거나 기간이 바뀌었거나 내용이 다르면 다시 씀
+    const cur = oldsumNow((S.oldsum && S.oldsum.rev) || rid());
+    const o = S.oldsum;
+    if (!o || o.cutoff !== cur.cutoff || !jsame(o.months, cur.months) || !jsame(o.t, cur.t) || !jsame(o.a, cur.a) || o.n !== cur.n) {
+      if (o && o.cutoff === cur.cutoff) cur.rev = rid(); // 같은 기간인데 내용이 다르면 새 번호
+      S.oldsum = cur;
+      try { localStorage.setItem(oldRevKey(), cur.rev); } catch (e) { /* 무시 */ }
+      setDoc(oldRef(), cur).catch(e => console.warn('옛날 기록 요약 저장 실패', e));
+    }
+    try { localStorage.setItem(oldRevKey(), S.oldsum.rev); } catch (e) { /* 무시 */ }
+    console.log(`옛날 기록 ${snap.docs.length}개월 (${from})`);
+    if (S.cfgLoaded && S.monthsLoaded) { rebuild(); render(); } // render가 열린 시트도 다시 그림
+  })().catch(e => { S.oldP = null; console.error(e); toast('옛날 기록을 못 불러왔어요'); });
+  return S.oldP;
+}
+const ensureOld = () => (S.oldLoaded ? Promise.resolve() : loadOld());
+// 옛날 달을 고쳤을 때: 요약을 새 번호로 다시 써서 다른 기기가 서버에서 새로 받게 함
+let touchT = null;
+function touchOld() {
+  if (!S.oldLoaded) return;
+  clearTimeout(touchT);
+  touchT = setTimeout(() => {
+    S.oldsum = oldsumNow(rid());
+    try { localStorage.setItem(oldRevKey(), S.oldsum.rev); } catch (e) { /* 무시 */ }
+    setDoc(oldRef(), S.oldsum).catch(e => console.warn('옛날 기록 요약 저장 실패', e));
+  }, 500);
+}
+
 async function saveTx(tx, old) {
   const changes = new Map();
   const get = ym => changes.get(ym) || [...(S.months.get(ym) || [])];
@@ -270,6 +334,12 @@ async function writeMonthsBulk(map, onProgress) {
     await b.commit();
     done += Math.min(400, entries.length - i);
     onProgress && onProgress(done, entries.length);
+  }
+  // 옛날 달은 실시간 구독 밖이라 직접 반영
+  const old = entries.filter(([ym]) => ym < S.cutoff);
+  if (old.length) {
+    for (const [ym, list] of old) { if (list && list.length) S.months.set(ym, list); else S.months.delete(ym); }
+    touchOld(); rebuild(); render();
   }
 }
 
@@ -319,6 +389,22 @@ onAuthStateChanged(auth, user => {
   S.user = user;
   if (!user) { renderLogin(); return; }
   S.cfgLoaded = false; S.monthsLoaded = false; S.months = new Map();
+  S.cutoff = C.addMonths(C.todayStr().slice(0, 7), -(RECENT_MONTHS - 1));
+  S.oldLoaded = false; S.oldP = null; S.oldsum = null; S.oldsumLoaded = false;
+  const kick = () => { // 최근 기록이 뜨면 옛날 기록을 이어서 불러옴 (요약이 없으면 다 불러올 때까지 기다림)
+    if (!S.monthsLoaded || !S.oldsumLoaded || S.oldP) return;
+    if (oldsumOk()) setTimeout(loadOld, 400); else loadOld();
+  };
+  S.unsub.push(onSnapshot(oldRef(), snap => {
+    const first = !S.oldsumLoaded;
+    if (!S.oldLoaded || first) S.oldsum = snap.exists() ? snap.data() : null;
+    S.oldsumLoaded = true;
+    if (first) { kick(); if (dataReady()) { rebuild(); render(); } }
+    else if (S.oldLoaded && snap.exists() && !snap.metadata.hasPendingWrites) {
+      const o = snap.data(); let my = null; try { my = localStorage.getItem(oldRevKey()); } catch (e) { /* 무시 */ }
+      if (o.rev && o.rev !== my && o.rev !== (S.oldsum && S.oldsum.rev) && o.cutoff === S.cutoff) { S.oldsum = o; S.oldLoaded = false; S.oldP = null; loadOld(); } // 다른 기기에서 옛날 달을 고침
+    }
+  }, e => { console.warn('옛날 기록 요약을 못 읽었어요', e); S.oldsumLoaded = true; kick(); }));
   app.innerHTML = '<div class="login"><div class="muted">불러오는 중…</div></div>';
   S.unsub.push(onSnapshot(cfgRef(), { includeMetadataChanges: true }, snap => {
     if (snap.exists()) {
@@ -338,17 +424,18 @@ onAuthStateChanged(auth, user => {
     }
     S.cfgLoaded = true;
     if (!S._startApplied) { S.tab = S.cfg.startTab || 'list'; S._startApplied = true; }
-    if (S.monthsLoaded) { rebuild(); render(); }
+    if (dataReady()) { rebuild(); render(); }
   }, err => renderLogin('데이터를 못 불러왔어요: ' + err.message)));
   S.stale = false; S.bakLoaded = false; S.cardBak = {};
   S.unsub.push(onSnapshot(metaRef(), snap => {
-    const mv = snap.exists() ? (snap.data().minVer || 0) : 0;
+    S.meta = snap.exists() ? snap.data() : {};
+    const mv = S.meta.minVer || 0;
     S.metaVer = mv;
     const was = S.stale;
     S.stale = mv > APP_VER;
     if (S.stale) autoReload(`meta ${mv}`);
     if (!S.stale && mv < APP_VER && !snap.metadata.fromCache) setDoc(metaRef(), { minVer: APP_VER, at: new Date().toISOString() }, { merge: true }).catch(e => console.warn('버전 기록 실패', e));
-    if (was !== S.stale && S.cfgLoaded && S.monthsLoaded) render();
+    if (was !== S.stale && dataReady()) render();
   }, e => console.warn('버전 정보를 못 읽었어요', e)));
   S.unsub.push(onSnapshot(bakRef(), snap => {
     S.cardBak = snap.exists() ? snap.data() : {};
@@ -356,14 +443,15 @@ onAuthStateChanged(auth, user => {
     S.bakLoaded = !snap.metadata.fromCache || S.bakLoaded;
     if (first && S.bakLoaded && S.cfgFresh) backupCards(S.cfg);
   }, e => console.warn('카드 혜택 백업을 못 읽었어요', e)));
-  S.unsub.push(onSnapshot(collection(db, `${userPath()}/months`), snap => {
+  S.unsub.push(onSnapshot(query(monthsCol(), where(documentId(), '>=', S.cutoff)), snap => {
     for (const ch of snap.docChanges()) {
       if (ch.type === 'removed') S.months.delete(ch.doc.id);
       else S.months.set(ch.doc.id, ch.doc.data().tx || []);
     }
     if (snap.metadata.fromCache && snap.empty && !S.monthsLoaded) return;
     S.monthsLoaded = true;
-    if (S.cfgLoaded) { rebuild(); render(); }
+    kick();
+    if (dataReady()) { rebuild(); render(); }
   }, err => renderLogin('데이터를 못 불러왔어요: ' + err.message)));
 });
 
@@ -389,7 +477,7 @@ function ensureChrome() {
 }
 
 function render() {
-  if (!S.user || !S.cfgLoaded || !S.monthsLoaded) return;
+  if (!S.user || !dataReady()) return;
   ensureChrome();
   const y = window.scrollY;
   const f = { list: viewList, stats: viewStats, assets: viewAssets, cards: viewCards, more: viewMore }[S.tab];
@@ -620,6 +708,7 @@ function viewStats() {
     <div class="seg"><button class="${S.statMode === 'month' ? 'on' : ''}" data-act="statmode" data-v="month">월</button><button class="${S.statMode === 'year' ? 'on' : ''}" data-act="statmode" data-v="year">연</button></div>
   </div>
   <div class="wrap">
+    <button class="rvbtn" data-act="review">📅 <b>${S.all.length ? +C.todayStr().slice(0, 4) - +S.all[S.all.length - 1].t.slice(0, 4) + 1 : ''}년 돌아보기</b><span class="muted">연도별 흐름 · 많이 쓴 곳 · 기록 하이라이트 ›</span></button>
     <div class="row" style="margin-bottom:10px;gap:8px"><div class="seg full grow">${[['stat', '통계'], ['budget', '예산'], ['memo', '내용']].map(([k, n]) => `<button class="${S.statTab === k ? 'on' : ''}" data-act="stattab" data-v="${k}">${n}</button>`).join('')}</div><button class="btn sm sub" data-act="statcopy">복사</button></div>
     ${S.statTab === 'budget' ? '' : `<div class="kindtabs"><button class="${kind === 'i' ? 'on inc' : ''}" data-act="statkind" data-v="i">수입 <b class="num">${won(sum.inc)}</b>원</button><button class="${kind === 'e' ? 'on exp' : ''}" data-act="statkind" data-v="e">지출 <b class="num">${won(sum.exp)}</b>원</button></div>`}
     ${body}
@@ -758,6 +847,100 @@ function openCatDetail(cat) {
       <div class="muted" style="margin:4px 4px 8px">${S.statMode === 'month' ? ymLabel(S.statYm) : S.statYear + '년'} 내역 ${list.length}건 · ${won(list.reduce((s, r) => s + r.amt, 0))}원</div>
       ${dayBlocks(list, ex)}`;
   });
+}
+
+// ---------------- 돌아보기 (전체 기간) ----------------
+const addDays = (d, n) => { const t = new Date(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n); return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`; };
+function reviewData() {
+  const ex = S.cfg.statsExclude;
+  const list = S.all.filter(r => C.isCounted(r, ex)); // 최신순
+  if (!list.length) return null;
+  const years = new Map(), months = new Map(), catY = new Map(), catT = new Map(), memoT = new Map(), memoY = new Map(), dayN = new Map();
+  let big = null;
+  for (const r of S.all) { if (r.k !== 'adj') { const d = r.t.slice(0, 10); dayN.set(d, (dayN.get(d) || 0) + 1); } }
+  for (const r of list) {
+    const y = r.t.slice(0, 4), ym = r.t.slice(0, 7);
+    const Y = years.get(y) || { i: 0, e: 0 }; const M = months.get(ym) || { i: 0, e: 0 };
+    Y[r.k] += r.amt; M[r.k] += r.amt; years.set(y, Y); months.set(ym, M);
+    if (r.k !== 'e') continue;
+    const c = r.c || '분류 없음';
+    catT.set(c, (catT.get(c) || 0) + r.amt);
+    const cy = catY.get(c) || new Map(); cy.set(y, (cy.get(y) || 0) + r.amt); catY.set(c, cy);
+    const m = (r.m || '').trim();
+    if (m) {
+      const o = memoT.get(m) || { amt: 0, n: 0 }; o.amt += r.amt; o.n++; memoT.set(m, o);
+      const my = memoY.get(y) || new Map(); my.set(m, (my.get(m) || 0) + r.amt); memoY.set(y, my);
+    }
+    if (!big || r.amt > big.amt) big = r;
+  }
+  const ys = [...years.keys()].sort();
+  const allY = []; for (let y = +ys[0]; y <= +ys[ys.length - 1]; y++) allY.push(String(y));
+  const days = [...dayN.keys()].sort();
+  let streak = 0, best = 0, bestEnd = null, prev = null;
+  for (const d of days) {
+    streak = prev && addDays(prev, 1) === d ? streak + 1 : 1;
+    if (streak > best) { best = streak; bestEnd = d; }
+    prev = d;
+  }
+  const topMonth = k => [...months].filter(([, v]) => v[k] > 0).sort((a, b) => b[1][k] - a[1][k])[0];
+  const busyDay = [...dayN].sort((a, b) => b[1] - a[1])[0];
+  return {
+    years: allY.map(y => ({ y, ...(years.get(y) || { i: 0, e: 0 }) })),
+    cats: [...catT].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([c, t]) => ({ c, t, by: allY.map(y => (catY.get(c).get(y) || 0)) })),
+    memos: [...memoT].sort((a, b) => b[1].amt - a[1].amt).slice(0, 10),
+    often: [...memoT].sort((a, b) => b[1].n - a[1].n).slice(0, 5),
+    memoTop: allY.map(y => { const m = memoY.get(y); if (!m) return null; const [n, v] = [...m].sort((a, b) => b[1] - a[1])[0]; return { y, n, v }; }).filter(Boolean),
+    first: S.all[S.all.length - 1], total: S.all.filter(r => r.k !== 'adj').length, dayCount: days.length,
+    bestStreak: best, bestEnd, big, topE: topMonth('e'), topI: topMonth('i'), busyDay,
+  };
+}
+function openReview() {
+  let cat = null, loading = !S.oldLoaded;
+  if (loading) ensureOld().then(() => { loading = false; if (el.isConnected) redraw(); });
+  const el = openSheet('돌아보기', () => {
+    if (loading) return '<div class="card" style="text-align:center;padding:28px"><div class="muted">옛날 기록까지 불러오는 중…</div></div>';
+    const D = reviewData();
+    if (!D) return '<div class="empty">기록이 없어요</div>';
+    if (!cat) cat = D.cats[0] && D.cats[0].c;
+    const ny = D.years.length;
+    const C1 = D.cats.find(x => x.c === cat) || D.cats[0];
+    const yl = y => (ny > 8 ? y.slice(2) : y);
+    const peak = C1 ? C1.by.reduce((m, v, i) => (v > C1.by[m] ? i : m), 0) : 0;
+    const lastY = D.years[ny - 1].y, prevY = D.years[ny - 2];
+    const hl = (k, v, sub) => `<div class="rvrow"><span class="muted">${k}</span><span style="text-align:right"><b>${v}</b>${sub ? `<div class="muted" style="font-size:12px">${sub}</div>` : ''}</span></div>`;
+    const fd = d => `${d.slice(0, 4)}.${+d.slice(5, 7)}.${+d.slice(8, 10)}`;
+    return `
+    <div class="card"><h3>기록 하이라이트</h3>
+      ${hl('기록 시작', fd(D.first.t), `${ny}년 동안 ${D.total.toLocaleString()}건 · ${D.dayCount.toLocaleString()}일 기록`)}
+      ${D.topE ? hl('가장 많이 쓴 달', ymLabel(D.topE[0]), `지출 ${won(D.topE[1].e)}원`) : ''}
+      ${D.topI ? hl('가장 많이 번 달', ymLabel(D.topI[0]), `수입 ${won(D.topI[1].i)}원`) : ''}
+      ${D.big ? hl('가장 큰 결제', `${won(D.big.amt)}원`, `${fd(D.big.t)} · ${esc(D.big.m || D.big.c || '')}`) : ''}
+      ${D.busyDay ? hl('기록이 가장 많은 날', fd(D.busyDay[0]), `${D.busyDay[1]}건`) : ''}
+      ${hl('가장 오래 이어서 기록', `${D.bestStreak.toLocaleString()}일`, D.bestEnd ? `${fd(addDays(D.bestEnd, -(D.bestStreak - 1)))} ~ ${fd(D.bestEnd)}` : '')}
+    </div>
+    <div class="card"><h3>연도별 수입·지출</h3>
+      ${barChart(D.years.map(x => ({ label: yl(x.y), e: x.e, i: x.i })))}
+      <div class="row" style="gap:12px;font-size:12px;margin:2px 0 8px"><span><i class="lgd" style="background:var(--exp)"></i>지출</span><span><i class="lgd" style="background:var(--inc)"></i>수입</span></div>
+      <table class="rvtab"><tr><th>연도</th><th>수입</th><th>지출</th><th>남은 돈</th></tr>
+      ${[...D.years].reverse().map(x => `<tr><td>${x.y}</td><td class="num inc">${won(x.i)}</td><td class="num exp">${won(x.e)}</td><td class="num ${x.i - x.e < 0 ? 'exp' : ''}">${won(x.i - x.e)}</td></tr>`).join('')}</table>
+      ${prevY ? `<div class="muted" style="font-size:12px;margin-top:6px">${lastY}년은 아직 진행 중이라 1년 치가 아니에요.</div>` : ''}
+    </div>
+    ${C1 ? `<div class="card"><h3>분류별 변화</h3>
+      <div class="chips" style="margin-bottom:8px">${D.cats.map(x => `<button class="chip ${x.c === C1.c ? 'on' : ''}" data-act="rvcat" data-v="${esc(x.c)}">${esc(x.c)}</button>`).join('')}</div>
+      ${barChart(C1.by.map((v, i) => ({ label: yl(D.years[i].y), e: v })), { single: true, color: C.catColor(C1.c) })}
+      <div class="muted">전체 ${won(C1.t)}원 · 가장 많이 쓴 해 ${D.years[peak].y}년 (${won(C1.by[peak])}원)</div>
+    </div>` : ''}
+    <div class="card"><h3>많이 쓴 곳</h3>
+      ${D.memos.map(([m, o], i) => `<div class="rvrow"><span><span class="muted">${i + 1}</span> ${esc(m)}</span><span class="num">${won(o.amt)} <span class="muted" style="font-size:12px">${o.n.toLocaleString()}번</span></span></div>`).join('')}
+      <div class="muted" style="margin:12px 0 4px">자주 간 곳</div>
+      ${D.often.map(([m, o]) => `<div class="rvrow"><span>${esc(m)}</span><span class="num">${o.n.toLocaleString()}번</span></div>`).join('')}
+      <div class="muted" style="margin:12px 0 4px">해마다 가장 많이 쓴 곳</div>
+      ${[...D.memoTop].reverse().map(x => `<div class="rvrow"><span class="muted">${x.y}</span><span>${esc(x.n)} <span class="num muted" style="font-size:12px">${won(x.v)}</span></span></div>`).join('')}
+    </div>
+    <div class="muted" style="font-size:12px;margin:0 4px 12px">통계에서 빼기로 한 분류(${(S.cfg.statsExclude || []).length}개)와 이체는 계산에 넣지 않았어요.</div>`;
+  });
+  const redraw = () => { const b = el.querySelector('.sheetbody'); if (b) b.innerHTML = el._draw(); };
+  el._local = { rvcat: t => { cat = t.dataset.v; redraw(); } };
 }
 
 // ---------------- 통계 복사 ----------------
@@ -2491,6 +2674,7 @@ function openSearch() {
     let tmr;
     inp.addEventListener('input', () => { clearTimeout(tmr); tmr = setTimeout(run, 200); });
     run();
+    if (!S.oldLoaded) ensureOld().then(() => { if (inp.isConnected) run(); }); // 옛날 기록까지 찾기
     setTimeout(() => inp.focus(), 50);
   });
   el._refresh = null;
@@ -2554,6 +2738,7 @@ function openCatMenu(kind, name, after) {
 }
 
 async function renameCategory(kind, name, forced) {
+  await ensureOld(); // 옛날 기록까지 바꾸도록
   const nv = forced || (prompt(`'${name}' 새 이름 (기존 분류 이름을 넣으면 합쳐져요)`, name) || '').trim();
   if (!nv || nv === name) return;
   const k = kind === 'income' ? 'i' : 'e';
@@ -2573,6 +2758,7 @@ async function renameCategory(kind, name, forced) {
   toast(`${changed.size}개월 기록을 바꿨어요`);
 }
 async function deleteCategory(kind, name) {
+  await ensureOld();
   const k = kind === 'income' ? 'i' : 'e';
   const used = S.all.filter(r => r.k === k && r.c === name).length;
   if (used) {
@@ -2694,6 +2880,7 @@ function openReplace() {
     rp_go: async () => {
       st.find = el.querySelector('#rf').value; st.to = el.querySelector('#rt').value;
       if (!st.find) return;
+      await ensureOld();
       const ids = new Set(matches().filter(r => !st.skip.has(r.id)).map(r => r.id));
       if (!ids.size) return;
       if (!confirm(`'${st.find}'을(를) ${st.to ? `'${st.to}'(으)로 바꿔요` : '지워요'}. ${ids.size.toLocaleString()}건, 진행할까요?`)) return;
@@ -2829,6 +3016,7 @@ async function importJSON(file, el) {
     const d = JSON.parse(await file.text());
     if (d.format !== 'cashbook-import' && d.format !== 'cashbook-backup') throw new Error('가계부 파일 형식이 아니에요');
     const n = d.transactions.length;
+    await ensureOld();
     if (!confirm(`기록 ${n.toLocaleString()}건, 자산 ${d.assets.length}개를 넣어요.\n지금 앱에 있는 기록 ${S.all.length.toLocaleString()}건은 지워져요. 진행할까요?`)) return;
     msg.textContent = '넣는 중…';
     const map = C.groupByMonth(d.transactions);
@@ -2836,7 +3024,8 @@ async function importJSON(file, el) {
     const cfg = defaultCfg();
     cfg.assets = d.assets;
     cfg.categories = d.categories;
-    if (d.format === 'cashbook-backup') Object.assign(cfg, { favorites: d.favorites || [], budgets: d.budgets || [], statsExclude: d.statsExclude || [] });
+    if (d.format === 'cashbook-backup' && d.config) { const c = jclone(d.config); delete c.wseq; delete c.appVer; delete c.lastWrite; Object.assign(cfg, c); } // 카드 혜택·학습한 카드/가게까지 되살림
+    else if (d.format === 'cashbook-backup') Object.assign(cfg, { favorites: d.favorites || [], budgets: d.budgets || [], statsExclude: d.statsExclude || [] });
     else Object.assign(cfg, { favorites: S.cfg.favorites || [], budgets: S.cfg.budgets || [], statsExclude: S.cfg.statsExclude || [] });
     S.cfg = cfg;
     await saveCfg();
@@ -3011,15 +3200,99 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 function openExport() {
-  openSheet('내보내기 / 백업', () => `
-    <div class="card"><h3>전체 백업 (JSON)</h3><div class="muted" style="margin-bottom:10px">기록·자산·분류·예산·카드 설정까지 전부 들어가요. 가져오기 → 통합 파일로 되살릴 수 있어요.</div><button class="btn block" data-act="exjson">백업 파일 받기</button></div>
-    <div class="card"><h3>엑셀용 (CSV)</h3><div class="muted" style="margin-bottom:10px">엑셀이나 구글 시트에서 열 수 있어요.</div><button class="btn sub block" data-act="excsv">CSV 받기</button></div>`);
+  openSheet('내보내기 / 백업', () => {
+    const lb = (S.meta || {}).lastBackup;
+    return `
+    <div class="card"><h3>전체 백업 (JSON)</h3><div class="muted" style="margin-bottom:10px">기록·자산·분류·예산·카드 혜택과 설정까지 전부 들어가요. 더보기 → 가져오기에서 이 파일로 되살릴 수 있어요.</div><button class="btn block" data-act="exjson">백업 파일 받기</button></div>
+    <div class="card"><h3>엑셀용 (CSV)</h3><div class="muted" style="margin-bottom:10px">엑셀이나 구글 시트에서 열 수 있어요.</div><button class="btn sub block" data-act="excsv">CSV 받기</button></div>
+    <div class="card"><h3>구글 드라이브 자동 백업</h3>
+      <div class="muted" style="margin-bottom:8px">${lb ? `마지막 자동 백업: <b style="color:var(--text)">${new Date(lb.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</b> · ${Number(lb.n || 0).toLocaleString()}건` : '아직 설정 안 됨'}</div>
+      <div class="muted" style="font-size:13px;line-height:1.6">매주 일요일 새벽 4시에 구글 드라이브 '가계부 백업' 폴더에 백업 파일을 저장해요. 최근 8개만 남겨요. 처음 한 번만 PC에서 설정하면 돼요.<br>
+      1. <b>script.google.com</b>에서 '새 프로젝트'를 만들어요.<br>
+      2. 왼쪽 톱니바퀴(프로젝트 설정)에서 <b>'편집기에서 appsscript.json 매니페스트 파일 표시'</b>를 켜요.<br>
+      3. 편집기의 <b>appsscript.json</b> 내용을 지우고 아래 '설정 파일 복사'로 붙여넣어요.<br>
+      4. <b>Code.gs</b> 내용을 지우고 '스크립트 복사'로 붙여넣은 뒤 저장해요.<br>
+      5. 위쪽 함수 목록에서 <b>setup</b>을 고르고 '실행'을 눌러요. 권한을 물으면 내 계정을 고르고 '고급 → 이동 → 허용'을 눌러요.<br>
+      끝나면 바로 첫 백업이 만들어지고 위에 날짜가 떠요.</div>
+      <div class="row" style="gap:8px;margin-top:10px"><button class="btn sub grow" data-act="gascopy" data-v="manifest">설정 파일 복사</button><button class="btn grow" data-act="gascopy" data-v="code">스크립트 복사</button></div>
+    </div>`;
+  });
 }
-function exportJSON() {
-  const d = { format: 'cashbook-backup', version: 1, createdAt: C.todayStr(), assets: S.cfg.assets, categories: S.cfg.categories, favorites: S.cfg.favorites, budgets: S.cfg.budgets, statsExclude: S.cfg.statsExclude, transactions: [...S.all].reverse() };
+function gasManifest() {
+  return JSON.stringify({ timeZone: 'Asia/Seoul', runtimeVersion: 'V8', exceptionLogging: 'STACKDRIVER', oauthScopes: ['https://www.googleapis.com/auth/datastore', 'https://www.googleapis.com/auth/drive', 'https://www.googleapis.com/auth/script.external_request', 'https://www.googleapis.com/auth/script.scriptapp'] }, null, 2);
+}
+function gasCode() {
+  return `// 가계부 자동 백업: 매주 구글 드라이브 '가계부 백업' 폴더에 저장 (최근 8개 보관)
+// setup을 한 번 실행하면 매주 일요일 새벽 4시에 backup이 자동으로 돌아요.
+const PROJECT = '${firebaseConfig.projectId}';
+const UID = '${S.user.uid}';
+const FOLDER = '가계부 백업';
+const KEEP = 8;
+
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(t => { if (t.getHandlerFunction() === 'backup') ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('backup').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(4).create();
+  backup();
+}
+
+function backup() {
+  const base = 'https://firestore.googleapis.com/v1/projects/' + PROJECT + '/databases/(default)/documents/users/' + UID;
+  const headers = { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'X-Goog-User-Project': PROJECT };
+  const call = (url, opt) => {
+    const r = UrlFetchApp.fetch(url, Object.assign({ headers: headers, muteHttpExceptions: true }, opt || {}));
+    if (r.getResponseCode() !== 200) throw new Error(r.getResponseCode() + ' ' + r.getContentText().slice(0, 500));
+    return JSON.parse(r.getContentText());
+  };
+  const cfg = val({ mapValue: { fields: call(base + '/config/main').fields || {} } });
+  let tx = [], token = '';
+  do {
+    const j = call(base + '/months?pageSize=100' + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+    (j.documents || []).forEach(d => { const m = val({ mapValue: { fields: d.fields || {} } }); tx = tx.concat(m.tx || []); });
+    token = j.nextPageToken || '';
+  } while (token);
+  tx.sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0));
+  const today = Utilities.formatDate(new Date(), 'Asia/Seoul', 'yyyy-MM-dd');
+  delete cfg.wseq; delete cfg.appVer; delete cfg.lastWrite;
+  const data = { format: 'cashbook-backup', version: 2, createdAt: today, assets: cfg.assets || [], categories: cfg.categories || {}, favorites: cfg.favorites || [], budgets: cfg.budgets || [], statsExclude: cfg.statsExclude || [], config: cfg, transactions: tx };
+  const folder = getFolder();
+  const name = '가계부 백업 ' + today + '.json';
+  const same = folder.getFilesByName(name); while (same.hasNext()) same.next().setTrashed(true);
+  folder.createFile(name, JSON.stringify(data), 'application/json');
+  const files = []; const it = folder.getFiles();
+  while (it.hasNext()) { const f = it.next(); if (/^가계부 백업 .*\\.json$/.test(f.getName())) files.push(f); }
+  files.sort((a, b) => b.getDateCreated() - a.getDateCreated());
+  files.slice(KEEP).forEach(f => f.setTrashed(true));
+  // 앱에 마지막 백업 시각 표시
+  call(base + '/config/meta?updateMask.fieldPaths=lastBackup', { method: 'patch', contentType: 'application/json', payload: JSON.stringify({ fields: { lastBackup: { mapValue: { fields: { at: { stringValue: new Date().toISOString() }, n: { integerValue: String(tx.length) }, file: { stringValue: name } } } } } }) });
+  Logger.log('백업 완료: ' + name + ' (' + tx.length + '건)');
+}
+
+function val(v) {
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('mapValue' in v) { const o = {}; const f = v.mapValue.fields || {}; Object.keys(f).forEach(k => { o[k] = val(f[k]); }); return o; }
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(val);
+  return null;
+}
+
+function getFolder() {
+  const it = DriveApp.getFoldersByName(FOLDER);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(FOLDER);
+}
+`;
+}
+async function exportJSON() {
+  await ensureOld();
+  const config = jclone(S.cfg); delete config.wseq; delete config.appVer; delete config.lastWrite;
+  const d = { format: 'cashbook-backup', version: 2, createdAt: C.todayStr(), assets: S.cfg.assets, categories: S.cfg.categories, favorites: S.cfg.favorites, budgets: S.cfg.budgets, statsExclude: S.cfg.statsExclude, config, transactions: [...S.all].reverse() };
   download(`가계부 백업 ${C.todayStr()}.json`, JSON.stringify(d), 'application/json');
 }
-function exportCSV() {
+async function exportCSV() {
+  await ensureOld();
   download(`가계부 ${C.todayStr()}.csv`, C.toCSV([...S.all].reverse(), assetName), 'text/csv;charset=utf-8');
 }
 
@@ -3077,7 +3350,8 @@ document.addEventListener('click', async e => {
     case 'listmode': S.listMode = t.dataset.v; render(); break;
     case 'flow': S.flow = t.dataset.v; S._keepScroll = true; render(); break;
     case 'selday': S.selDay = S.selDay === t.dataset.v ? null : t.dataset.v; S._keepScroll = true; render(); break;
-    case 'search': openSearch(); break;
+    case 'review': openReview(); break;
+    case 'search': openSearch(); if (!S.oldLoaded) ensureOld(); break;
     case 'filter': openFilter(); break;
     case 'unfilter': S.filter[t.dataset.k] = S.filter[t.dataset.k].filter(x => x !== t.dataset.v); render(); break;
     case 'clearfilter': S.filter = { a: [], c: [], k: [] }; render(); break;
@@ -3123,6 +3397,7 @@ document.addEventListener('click', async e => {
     case 'export': openExport(); break;
     case 'exjson': exportJSON(); break;
     case 'excsv': exportCSV(); break;
+    case 'gascopy': { const ok = await copyText(t.dataset.v === 'manifest' ? gasManifest() : gasCode()); toast(ok ? (t.dataset.v === 'manifest' ? '설정 파일을 복사했어요' : '스크립트를 복사했어요') : '복사하지 못했어요'); break; }
     default: break;
   }
 });
