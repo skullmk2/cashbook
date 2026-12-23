@@ -5,8 +5,8 @@ import {
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
   query, where, documentId, getDocsFromCache, getDocsFromServer,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=43';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=43';
+import * as C from './core.js?v=44';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=44';
 
 const { won, esc, pad, rid } = C;
 
@@ -64,7 +64,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 43, APP_DATE = '2026-12-22';
+const APP_VER = 44, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 const monthsCol = () => collection(db, `${userPath()}/months`);
 const oldRef = () => doc(db, `${userPath()}/config/oldsum`);   // 옛날 기록 요약 (잔액 출발점·월 목록)
@@ -241,8 +241,9 @@ async function writeMonth(ym, list) {
 // ---------- 옛날 기록 나중에 불러오기 ----------
 // 최근 2년은 실시간으로, 그 전은 앱이 뜬 뒤 폰에 저장된 사본(없으면 서버)에서 불러옴.
 // 잔액은 옛날 기록 합계(oldsum)를 출발점으로 써서 옛날 기록을 다 불러오기 전에도 맞게 나옴.
-const dataReady = () => S.cfgLoaded && S.monthsLoaded && (S.oldLoaded || oldsumOk());
+const dataReady = () => S.cfgLoaded && S.monthsLoaded; // 옛날 기록은 기다리지 않음
 function oldsumOk() { return !!(S.oldsum && S.oldsum.cutoff === S.cutoff && S.oldsum.t); }
+const balPending = () => !S.oldLoaded && !oldsumOk(); // 잔액 계산에 필요한 옛날 기록이 아직 없음
 function oldPart() {
   const out = [], ids = [];
   for (const [ym, l] of S.months) if (ym < S.cutoff) { ids.push(ym); for (const r of l) out.push(r); }
@@ -253,8 +254,12 @@ function oldsumNow(rev) {
   return { cutoff: S.cutoff, months: ids, n: list.length, rev, ...C.balanceBase(list), at: new Date().toISOString() };
 }
 function oldRevKey() { return `cb_oldrev_${S.user && S.user.uid}`; }
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('시간 초과')), ms))]);
+let oldRetry = 0, oldRetryT = null;
 function loadOld() {
   if (S.oldP) return S.oldP;
+  clearTimeout(oldRetryT);
+  const uid = S.user && S.user.uid;
   S.oldP = (async () => {
     const q = query(monthsCol(), where(documentId(), '<', S.cutoff));
     let snap = null, from = 'cache';
@@ -262,28 +267,36 @@ function loadOld() {
     try { snap = await getDocsFromCache(q); } catch (e) { snap = null; }
     const want = (S.oldsum && S.oldsum.months) || null;
     const have = new Set(snap ? snap.docs.map(d => d.id) : []);
-    const cacheOk = snap && want && S.oldsum.rev && S.oldsum.rev === myRev && want.every(id => have.has(id));
-    if (!cacheOk) {
-      try { snap = await getDocsFromServer(q); from = 'server'; } catch (e) { console.warn('옛날 기록을 서버에서 못 받아 저장된 사본을 써요', e); if (!snap) throw e; }
-    }
+    const cacheOk = !!(snap && want && S.oldsum.rev && S.oldsum.rev === myRev && want.every(id => have.has(id)));
+    if (!cacheOk) { snap = await withTimeout(getDocsFromServer(q), 30000); from = 'server'; } // 실패하면 아래 catch → 잠시 뒤 다시
+    if (!S.user || S.user.uid !== uid) return;
     for (const d of snap.docs) S.months.set(d.id, d.data().tx || []);
-    S.oldLoaded = true;
-    // 요약 맞추기: 없거나 기간이 바뀌었거나 내용이 다르면 다시 씀
+    S.oldLoaded = true; oldRetry = 0;
+    // 요약 맞추기: 전부 받았을 때만 (사본이 맞거나 서버에서 받은 경우)
     const cur = oldsumNow((S.oldsum && S.oldsum.rev) || rid());
     const o = S.oldsum;
     if (!o || o.cutoff !== cur.cutoff || !jsame(o.months, cur.months) || !jsame(o.t, cur.t) || !jsame(o.a, cur.a) || o.n !== cur.n) {
-      if (o && o.cutoff === cur.cutoff) cur.rev = rid(); // 같은 기간인데 내용이 다르면 새 번호
+      if (o && o.cutoff === cur.cutoff) cur.rev = rid();
       S.oldsum = cur;
       try { localStorage.setItem(oldRevKey(), cur.rev); } catch (e) { /* 무시 */ }
       setDoc(oldRef(), cur).catch(e => console.warn('옛날 기록 요약 저장 실패', e));
     }
     try { localStorage.setItem(oldRevKey(), S.oldsum.rev); } catch (e) { /* 무시 */ }
     console.log(`옛날 기록 ${snap.docs.length}개월 (${from})`);
-    if (S.cfgLoaded && S.monthsLoaded) { rebuild(); render(); } // render가 열린 시트도 다시 그림
-  })().catch(e => { S.oldP = null; console.error(e); toast('옛날 기록을 못 불러왔어요'); });
+    if (dataReady()) { rebuild(); render(); }
+  })().catch(e => {
+    console.warn('옛날 기록을 못 불러왔어요, 잠시 뒤 다시', e);
+    S.oldP = null;
+    const wait = [5, 15, 30, 60][Math.min(oldRetry++, 3)] * 1000;
+    oldRetryT = setTimeout(() => { if (S.user && !S.oldLoaded) loadOld(); }, wait);
+    if (dataReady()) render();
+    throw e;
+  });
+  S.oldP.catch(() => {});
   return S.oldP;
 }
-const ensureOld = () => (S.oldLoaded ? Promise.resolve() : loadOld());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.user && S.monthsLoaded && !S.oldLoaded && !S.oldP) loadOld(); });
+const ensureOld = () => (S.oldLoaded ? Promise.resolve() : loadOld().catch(() => toast('옛날 기록을 아직 못 받았어요. 인터넷 연결을 확인해 주세요')));
 // 옛날 달을 고쳤을 때: 요약을 새 번호로 다시 써서 다른 기기가 서버에서 새로 받게 함
 let touchT = null;
 function touchOld() {
@@ -393,7 +406,7 @@ onAuthStateChanged(auth, user => {
   S.oldLoaded = false; S.oldP = null; S.oldsum = null; S.oldsumLoaded = false;
   const kick = () => { // 최근 기록이 뜨면 옛날 기록을 이어서 불러옴 (요약이 없으면 다 불러올 때까지 기다림)
     if (!S.monthsLoaded || !S.oldsumLoaded || S.oldP) return;
-    if (oldsumOk()) setTimeout(loadOld, 400); else loadOld();
+    setTimeout(loadOld, oldsumOk() ? 400 : 0);
   };
   S.unsub.push(onSnapshot(oldRef(), snap => {
     const first = !S.oldsumLoaded;
@@ -402,10 +415,10 @@ onAuthStateChanged(auth, user => {
     if (first) { kick(); if (dataReady()) { rebuild(); render(); } }
     else if (S.oldLoaded && snap.exists() && !snap.metadata.hasPendingWrites) {
       const o = snap.data(); let my = null; try { my = localStorage.getItem(oldRevKey()); } catch (e) { /* 무시 */ }
-      if (o.rev && o.rev !== my && o.rev !== (S.oldsum && S.oldsum.rev) && o.cutoff === S.cutoff) { S.oldsum = o; S.oldLoaded = false; S.oldP = null; loadOld(); } // 다른 기기에서 옛날 달을 고침
+      if (o.rev && o.rev !== my && o.rev !== (S.oldsum && S.oldsum.rev) && o.cutoff === S.cutoff) { S.oldsum = o; for (const k of [...S.months.keys()]) if (k < S.cutoff) S.months.delete(k); S.oldLoaded = false; S.oldP = null; rebuild(); loadOld(); } // 다른 기기에서 옛날 달을 고침
     }
   }, e => { console.warn('옛날 기록 요약을 못 읽었어요', e); S.oldsumLoaded = true; kick(); }));
-  app.innerHTML = '<div class="login"><div class="muted">불러오는 중…</div></div>';
+  app.innerHTML = '<div class="login"><div class="muted" id="loadmsg">설정 받는 중…</div></div>';
   S.unsub.push(onSnapshot(cfgRef(), { includeMetadataChanges: true }, snap => {
     if (snap.exists()) {
       const data = snap.data();
@@ -423,6 +436,7 @@ onAuthStateChanged(auth, user => {
       saveCfg().catch(console.error);
     }
     S.cfgLoaded = true;
+    if (!S.monthsLoaded) { const m = document.getElementById('loadmsg'); if (m) m.textContent = '최근 기록 받는 중…'; }
     if (!S._startApplied) { S.tab = S.cfg.startTab || 'list'; S._startApplied = true; }
     if (dataReady()) { rebuild(); render(); }
   }, err => renderLogin('데이터를 못 불러왔어요: ' + err.message)));
@@ -451,6 +465,7 @@ onAuthStateChanged(auth, user => {
     if (snap.metadata.fromCache && snap.empty && !S.monthsLoaded) return;
     S.monthsLoaded = true;
     kick();
+    if (!S.cfgLoaded) { const m = document.getElementById('loadmsg'); if (m) m.textContent = '설정 받는 중…'; }
     if (dataReady()) { rebuild(); render(); }
   }, err => renderLogin('데이터를 못 불러왔어요: ' + err.message)));
 });
@@ -1121,6 +1136,7 @@ function viewAssets() {
     <h1>자산</h1>
     <div style="text-align:right"><button class="iconbtn" data-act="assetmgr" title="관리">✎</button><button class="iconbtn" data-act="assetedit" title="자산 추가" style="font-size:24px">＋</button></div>
   </div>
+  ${balPending() ? `<div class="pendbar">옛날 기록을 받는 중이라 잔액이 아직 정확하지 않아요…${S.oldP ? '' : ' <button class="link" data-act="oldretry">다시 받기</button>'}</div>` : ''}
   <div class="asum">${summaryBox(plus, -minus, plus + minus, ['자산', '부채', '합계']).replace('class="v num exp">', 'class="v num exp">-').replace('-0<', '0<')}</div>
   <div class="aflat">${h}
     ${mode === 'cum' ? '<div class="progress-note" style="padding:10px 16px">누적 보기: 옛날 앱에서 가져온 기록은 시작 잔액이 없어서, 자산을 눌러 <b>현재 잔액 맞추기</b>를 한 번씩 해주세요.</div>' : ''}
@@ -1294,6 +1310,7 @@ async function doAdjust(id) {
   const v = C.evalAmount(document.getElementById('adjv').value);
   if (!Number.isFinite(v)) { toast('금액을 입력해주세요'); return; }
   const target = a.type === 'credit' ? -v : v;
+  if (balPending()) { toast('옛날 기록을 다 받은 뒤에 잔액을 맞춰주세요'); return; }
   const diff = target - (S.bal.get(id) || 0);
   if (diff === 0) { toast('이미 맞아요'); closeSheet(); return; }
   closeSheet();
@@ -3351,6 +3368,7 @@ document.addEventListener('click', async e => {
     case 'flow': S.flow = t.dataset.v; S._keepScroll = true; render(); break;
     case 'selday': S.selDay = S.selDay === t.dataset.v ? null : t.dataset.v; S._keepScroll = true; render(); break;
     case 'review': openReview(); break;
+    case 'oldretry': oldRetry = 0; loadOld(); render(); break;
     case 'search': openSearch(); if (!S.oldLoaded) ensureOld(); break;
     case 'filter': openFilter(); break;
     case 'unfilter': S.filter[t.dataset.k] = S.filter[t.dataset.k].filter(x => x !== t.dataset.v); render(); break;

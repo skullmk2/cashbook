@@ -375,3 +375,4 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .rvtab th:first-child, .rvtab td:first-child { text-align: left; }
 .rvtab td { text-align: right; padding: 5px 2px; border-top: 1px solid var(--line); }
 .lgd { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: 0; }
+.pendbar { margin: 0 12px 10px; padding: 9px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-size: 13px; }
