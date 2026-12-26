@@ -5,8 +5,8 @@ import {
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
   query, where, documentId, getDocsFromCache, getDocsFromServer,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=44';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=44';
+import * as C from './core.js?v=45';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=45';
 
 const { won, esc, pad, rid } = C;
 
@@ -64,7 +64,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 44, APP_DATE = '2026-12-22';
+const APP_VER = 45, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 const monthsCol = () => collection(db, `${userPath()}/months`);
 const oldRef = () => doc(db, `${userPath()}/config/oldsum`);   // 옛날 기록 요약 (잔액 출발점·월 목록)
@@ -131,6 +131,17 @@ function fillHyundai(cfg) {
   cfg.hyFill1 = 1;
   return true;
 }
+// 삼성카드 혜택이 비어 있으면 한 번 채움 (예전엔 저장이 거절돼서 계속 사라졌음)
+function fillSamsung(cfg) {
+  if (cfg.ssFill1) return false;
+  for (const a of cfg.assets || []) {
+    if (a.type !== 'credit' || ((a.card || {}).benefits || []).length) continue;
+    const p = presetFor(a);
+    if (p && p.id === 'samsung2v3') a.card = { ...(a.card || {}), ...presetFields(p, (a.card || {}).choices) };
+  }
+  cfg.ssFill1 = 1;
+  return true;
+}
 // 카드 혜택 백업: 혜택이 있는 카드의 설정을 따로 보관 (바뀐 카드만)
 function backupCards(cfg) {
   if (!S.bakLoaded || S.stale || !cfg) return;
@@ -140,7 +151,7 @@ function backupCards(cfg) {
     if (!c || !(c.benefits || []).length) continue;
     const old = (S.cardBak || {})[a.id];
     if (old && jsame(old.card, c)) continue;
-    upd[a.id] = { card: jclone(c), name: a.name, at: C.todayStr() };
+    upd[a.id] = { card: C.fixNestedArrays(jclone(c)), name: a.name, at: C.todayStr() };
   }
   if (!Object.keys(upd).length) return;
   S.cardBak = { ...(S.cardBak || {}), ...upd };
@@ -204,6 +215,7 @@ function mergeCfg(base, local, server) {
 }
 async function saveCfg() {
   if (S.stale) { staleMsg(); throw new Error('stale'); }
+  if (C.hasNestedArrays(S.cfg)) S.cfg = C.fixNestedArrays(S.cfg); // 서버가 못 받는 모양(목록 안 목록)은 미리 바꿈
   const local = jclone(S.cfg);
   const base = S.cfgBase ? jclone(S.cfgBase) : null;
   try {
@@ -214,7 +226,7 @@ async function saveCfg() {
       if (mv > APP_VER) { S.metaVer = mv; throw Object.assign(new Error('stale'), { stale: true }); }
       const snap = await tr.get(cfgRef());
       const server = snap.exists() ? snap.data() : null;
-      merged = mergeCfg(base, local, server);
+      merged = C.fixNestedArrays(mergeCfg(base, local, server));
       Object.assign(merged, writeStamp(server)); // 서버 규칙: 버전 39 이상 + 저장 순번이 맞아야 저장됨
       tr.set(cfgRef(), merged);
     });
@@ -227,7 +239,10 @@ async function saveCfg() {
     console.warn('설정 합쳐 저장 실패, 바꾼 항목만 저장', e);
     const part = {};
     for (const k of Object.keys(local)) if (!base || !jsame(local[k], base[k])) part[k] = local[k];
-    if (Object.keys(part).length) await setDoc(cfgRef(), { ...part, ...writeStamp(base) }, { merge: true });
+    if (Object.keys(part).length) {
+      try { await setDoc(cfgRef(), C.fixNestedArrays({ ...part, ...writeStamp(base) }), { merge: true }); }
+      catch (e2) { console.error('설정 저장 실패', e2); toast('설정을 저장하지 못했어요. 앱을 다시 열어 확인해 주세요'); throw e2; }
+    }
   }
 }
 
@@ -426,8 +441,8 @@ onAuthStateChanged(auth, user => {
       S.cfg = Object.assign(defaultCfg(), data);
       S.cfgFresh = !snap.metadata.fromCache;
       // 예전 혜택 기준 업데이트: 화면엔 바로 쓰고, 저장은 서버 최신본을 받은 뒤에만
-      const up1 = upgradePresets(S.cfg), up2 = reorderCats(S.cfg), up3 = fillHyundai(S.cfg);
-      if ((up1 || up2 || up3) && S.cfgFresh && !snap.metadata.hasPendingWrites && !S.stale) saveCfg().catch(console.error);
+      const up1 = upgradePresets(S.cfg), up2 = reorderCats(S.cfg), up3 = fillHyundai(S.cfg), up4 = fillSamsung(S.cfg);
+      if ((up1 || up2 || up3 || up4) && S.cfgFresh && !snap.metadata.hasPendingWrites && !S.stale) saveCfg().catch(console.error);
       else if (S.cfgFresh) backupCards(S.cfg);
     } else if (snap.metadata.fromCache) {
       return; // 서버 응답을 기다림 (새 기기에서 기존 설정을 덮어쓰지 않도록)
@@ -1550,8 +1565,9 @@ function openCardSettings(id) {
   cs.benefits = cs.benefits || [];
   const banks = activeAssets().filter(x => ['bank', 'cash', 'pay'].includes(x.type));
   const inferred = C.inferPayDay(S.all, id);
-  const tiersTxt = t => (t || []).map(([a, b]) => `${a}:${b}`).join(', ');
-  const parseTiers = v => String(v || '').split(',').map(x => x.split(':').map(y => C.evalAmount(y.trim()))).filter(x => x.length === 2 && x.every(Number.isFinite));
+  const tpv = t => (Array.isArray(t) ? { p: t[0], v: t[1] } : t);
+  const tiersTxt = t => (t || []).map(tpv).map(x => `${x.p}:${x.v}`).join(', ');
+  const parseTiers = v => String(v || '').split(',').map(x => x.split(':').map(y => C.evalAmount(y.trim()))).filter(x => x.length === 2 && x.every(Number.isFinite)).map(([p, v]) => ({ p, v }));
   const grpLabel = b => {
     const g = (cs.groups || []).find(g => g.id === b.group);
     const o = g && g.options.find(o => String(o.v) === String(b.choice));
@@ -1568,9 +1584,9 @@ function openCardSettings(id) {
     const nm = String(b.name || '');
     const valTxt = b.type === 'monthly' ? `매달 ${kr(b.value)}원 상당` : b.type === 'fixed' ? `${won(Number(b.value) || 0)}원 ${kw}` : `${b.value ?? '?'}% ${kw}`;
     if (!(b.type === 'rate' && nm.includes(`${b.value}%`)) && !(b.type === 'fixed' && nm.includes(won(Number(b.value) || 0)))) parts.push(valTxt.trim());
-    if ((b.capTiers || []).length) parts.push(`월 ${b.capTiers.map(t => kr(t[1])).join('/')}원`);
+    if ((b.capTiers || []).length) parts.push(`월 ${b.capTiers.map(t => kr(Array.isArray(t) ? t[1] : t.v)).join('/')}원`);
     else if (Number(b.cap) > 0) parts.push(`월 ${kr(b.cap)}원`);
-    if ((b.countTiers || []).length) parts.push(`월 ${b.countTiers.map(t => t[1]).join('/')}회`);
+    if ((b.countTiers || []).length) parts.push(`월 ${b.countTiers.map(t => (Array.isArray(t) ? t[1] : t.v)).join('/')}회`);
     else if (Number(b.maxCount) > 0) parts.push(`월 ${b.maxCount}회`);
     if (b.type === 'rate' && !(b.capTiers || []).length && !(Number(b.cap) > 0)) parts.push('한도 없음');
     if (Number(b.minAmt) > 0) parts.push(`${kr(b.minAmt)}원 이상 결제`);

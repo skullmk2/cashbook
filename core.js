@@ -219,10 +219,22 @@ export function benefitOn(b, cs) {
   return String((cs.choices || {})[b.group] ?? '') === String(b.choice);
 }
 // 전월실적 구간 값: [[실적, 값], ...] 중 실적 이상인 가장 높은 구간
+// Firebase는 목록 안에 목록을 저장하지 못함 → 저장 직전에 [a, b] 를 { p: a, v: b } 로 바꿈
+export function fixNestedArrays(v) {
+  if (Array.isArray(v)) return v.map(x => (Array.isArray(x) ? (x.length === 2 ? { p: x[0], v: x[1] } : { items: fixNestedArrays(x) }) : fixNestedArrays(x)));
+  if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = fixNestedArrays(v[k]); return o; }
+  return v;
+}
+export function hasNestedArrays(v) {
+  if (Array.isArray(v)) return v.some(x => Array.isArray(x) || hasNestedArrays(x));
+  if (v && typeof v === 'object') return Object.values(v).some(hasNestedArrays);
+  return false;
+}
 export function tierValue(tiers, perf, dflt) {
   if (!Array.isArray(tiers) || !tiers.length) return dflt;
   let v = 0;
-  for (const [min, val] of [...tiers].sort((x, y) => x[0] - y[0])) if (perf >= Number(min)) v = Number(val);
+  const pv = t => (Array.isArray(t) ? [Number(t[0]), Number(t[1])] : [Number(t.p), Number(t.v)]); // 예전 [실적, 값] 모양도 읽음
+  for (const [min, val] of tiers.map(pv).sort((x, y) => x[0] - y[0])) if (perf >= min) v = val;
   return v;
 }
 export function benefitLimits(b, prevPerf) {

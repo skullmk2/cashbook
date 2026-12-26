@@ -6,7 +6,7 @@
 //   kind        'discount'(할인, 기본) | 'point'(적립) | 'perk'(쿠폰·멤버십 같은 기타 혜택)
 //   type        'rate'(% 할인/적립) | 'fixed'(건당 정액) | 'monthly'(조건만 맞으면 매달 고정)
 //   value       % 또는 원
-//   cap         월 한도(원), capTiers 가 있으면 그쪽이 우선 [[전월실적, 한도], ...]
+//   cap         월 한도(원), capTiers 가 있으면 그쪽이 우선 [{ p: 전월실적, v: 한도 }, ...]
 //   maxCount    월 횟수, countTiers 가 있으면 그쪽이 우선
 //   minPerf     필요한 전월실적
 //   minAmt      건당 최소 금액
@@ -16,7 +16,8 @@
 // 카드 단위 필드: goals(실적 구간), exCats(혜택 계산에서 빼는 분류), totalCap(모든 혜택 합계 월 한도),
 //   groups(옵션 고르기 목록), choices(기본 선택)
 
-const SS_TIER = [[300000, 2000], [600000, 4000], [900000, 6000]];
+const SS_COUNT = [{ p: 300000, v: 1 }, { p: 600000, v: 2 }, { p: 900000, v: 3 }];
+const SS_TIER = [{ p: 300000, v: 2000 }, { p: 600000, v: 4000 }, { p: 900000, v: 6000 }]; // Firebase는 목록 안 목록을 못 저장해서 {p,v} 모양
 const COFFEE = '스타벅스, 투썸, 카페베네, 탐앤탐스, 커피빈, 엔제리너스, 할리스, 파스쿠찌, 아티제, 폴바셋, 폴 바셋';
 const CVS = 'CU, GS25, 세븐일레븐, 이마트24, 미니스톱, 편의점';
 const DELIVERY = '쿠팡이츠, 배민, 배달의민족, 요기요';
@@ -75,13 +76,13 @@ export const CARD_PRESETS = [
         desc: '트렌디패션 대상점은 옵션 2 화면에서 확인 필요' },
       { name: '헬스&뷰티·제과점 5%', type: 'rate', perfEx: true, value: 5, capTiers: SS_TIER, minPerf: 300000, group: 'opt', choice: '2',
         keywords: '올리브영, 롭스, 랄라블라, 파리바게뜨, 뚜레쥬르', desc: '대상점은 옵션 2 화면에서 확인 필요' },
-      { name: '주유 2,000원', type: 'fixed', value: 2000, minAmt: 50000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'oil',
+      { name: '주유 2,000원', type: 'fixed', value: 2000, minAmt: 50000, countTiers: SS_COUNT, minPerf: 300000, group: 'pick', choice: 'oil',
         keywords: '주유, SK에너지, GS칼텍스, S-OIL, 현대오일뱅크', exKeywords: 'LPG', desc: '모든 주유소 (LPG충전소 제외), 건당 5만원 이상' },
-      { name: '피자전문점 2,000원', type: 'fixed', value: 2000, minAmt: 20000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'pizza',
+      { name: '피자전문점 2,000원', type: 'fixed', value: 2000, minAmt: 20000, countTiers: SS_COUNT, minPerf: 300000, group: 'pick', choice: 'pizza',
         keywords: '도미노, 미스터피자, 파파존스', desc: '도미노피자, 미스터피자, 파파존스 (오프라인·공식 홈페이지/앱), 건당 2만원 이상' },
-      { name: '생활잡화 2,000원', type: 'fixed', value: 2000, minAmt: 10000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'living',
+      { name: '생활잡화 2,000원', type: 'fixed', value: 2000, minAmt: 10000, countTiers: SS_COUNT, minPerf: 300000, group: 'pick', choice: 'living',
         keywords: '다이소', desc: '다이소 (오프라인, 임대매장 제외), 건당 1만원 이상' },
-      { name: '카셰어링 2,000원', type: 'fixed', value: 2000, minAmt: 10000, countTiers: [[300000, 1], [600000, 2], [900000, 3]], minPerf: 300000, group: 'pick', choice: 'carshare',
+      { name: '카셰어링 2,000원', type: 'fixed', value: 2000, minAmt: 10000, countTiers: SS_COUNT, minPerf: 300000, group: 'pick', choice: 'carshare',
         keywords: '쏘카', desc: '쏘카, 건당 1만원 이상' },
       { name: '영화 5,000원', type: 'fixed', value: 5000, maxCount: 1, minAmt: 12000, minPerf: 300000,
         keywords: MOVIE, exKeywords: '포토플레이, 매점, 팝콘', desc: 'CGV, 롯데시네마, 메가박스 티켓 12,000원 이상, 월 1회' },
