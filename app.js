@@ -5,8 +5,8 @@ import {
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
   query, where, documentId, getDocsFromCache, getDocsFromServer,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=45';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=45';
+import * as C from './core.js?v=46';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=46';
 
 const { won, esc, pad, rid } = C;
 
@@ -64,7 +64,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 45, APP_DATE = '2026-12-22';
+const APP_VER = 46, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 const monthsCol = () => collection(db, `${userPath()}/months`);
 const oldRef = () => doc(db, `${userPath()}/config/oldsum`);   // 옛날 기록 요약 (잔액 출발점·월 목록)
@@ -1386,6 +1386,42 @@ function cardInfo(a) {
   const benPrev = C.calcBenefits(S.all, a, prev, perfPrev2);
   return { cs, cur, prev, perfCur, perfPrev, pCur, pPrev, benCur, benPrev };
 }
+// 카드 탭 맨 위: 그 달 받은 혜택 (청구할인·포인트, 부가혜택은 따로)
+function benSummaryCard(cards) {
+  const off = S.benOff || 0;
+  const ym = C.addMonths(C.todayStr().slice(0, 7), off);
+  const disc = [], pts = [], perks = [];
+  for (const a of cards) {
+    const cs = a.card || {};
+    if (!(cs.benefits || []).length) continue;
+    const sd = cs.perfStartDay || 1;
+    const per = C.periodOf(`${ym}-15`, sd);
+    const prevPer = C.prevPeriod(per, sd);
+    const b = C.calcBenefits(S.all, a, per, C.cardPerformance(S.all, a, prevPer).total);
+    if (b.total > 0 || hasKind(cs, 'discount')) {
+      // 실제 할인: 그 기간 안(보통 말일)에 마이너스로 적은 '카드할인' = 그 달 사용분 할인
+      const real = S.all.filter(r => r.k === 'e' && r.a === a.id && r.amt < 0 && /할인/.test(r.m || '') && r.t.slice(0, 10) >= per[0] && r.t.slice(0, 10) <= per[1]).reduce((t, r) => t - r.amt, 0);
+      disc.push({ a, v: b.total, real });
+    }
+    if (b.point > 0 || hasKind(cs, 'point')) pts.push({ a, v: b.point });
+    for (const r of b.rows || []) if ((r.kind || r.b.kind) === 'perk' && r.active && r.amt > 0) perks.push({ a, name: r.b.name, v: r.amt });
+  }
+  if (!disc.length && !pts.length && !perks.length) return '';
+  const sum = l => l.reduce((t, x) => t + x.v, 0);
+  const total = sum(disc) + sum(pts);
+  const cur = off === 0;
+  const line = (x, extra = '') => `<div class="bsrow" data-act="carddetail" data-id="${x.a.id}" data-pv="${off}"><span>${esc(x.a.name)}</span><span class="num">${won(x.v)}${extra}</span></div>`;
+  const realTxt = x => (x.real > 0 ? ` <span class="muted">· 실제 ${won(x.real)}</span>` : cur ? '' : ` <span class="muted">· 실제 미입력</span>`);
+  const realSum = disc.reduce((t, x) => t + x.real, 0);
+  return `<div class="card bscard">
+    <div class="row between"><button class="iconbtn" data-act="bsnav" data-v="-1" aria-label="이전 달">‹</button><b>${+ym.slice(5)}월 ${cur ? '혜택 (예상)' : '받은 혜택'}</b><button class="iconbtn" data-act="bsnav" data-v="1" aria-label="다음 달" ${cur ? 'disabled style="opacity:.3"' : ''}>›</button></div>
+    <div class="bstotal num">${won(total)}<span>원</span></div>
+    ${disc.length ? `<div class="bshead"><span>청구할인</span><span class="num">${won(sum(disc))}${realSum > 0 ? ` <span class="muted">· 실제 ${won(realSum)}</span>` : ''}</span></div>${disc.map(x => line(x, realTxt(x))).join('')}` : ''}
+    ${pts.length ? `<div class="bshead"><span>포인트 적립</span><span class="num">${won(sum(pts))}</span></div>${pts.map(x => line(x)).join('')}` : ''}
+    ${perks.length ? `<div class="bshead"><span>부가혜택 <span class="muted" style="font-weight:400">(합계 제외)</span></span><span></span></div>${perks.map(x => `<div class="bsrow" data-act="carddetail" data-id="${x.a.id}" data-pv="${off}"><span>${esc(x.name)} <span class="muted">· ${esc(x.a.name)}</span></span><span class="num">${won(x.v)} 상당</span></div>`).join('')}` : ''}
+    <div class="muted" style="font-size:12px;margin-top:8px">가계부가 계산한 금액이에요.${disc.length ? ' 실제는 그 달에 적은 카드할인이에요.' : ''}</div>
+  </div>`;
+}
 function hasKind(cs, kind) {
   return (cs.benefits || []).some(b => C.benefitOn(b, cs) && (b.kind || 'discount') === kind && b.type !== 'monthly');
 }
@@ -1470,12 +1506,12 @@ function viewCards() {
     return `<div class="row between" style="margin-top:8px"><span>${esc(a.name)} · ${+i.prev[0].slice(5, 7)}월분 실적 확인 ${i.pPrev.pending}건</span><button class="btn sm sub" data-act="carddetail" data-id="${a.id}" data-pv="prev">확인</button></div>`;
   }).filter(Boolean);
   const checkCard = checks.length ? `<div class="card" style="background:var(--accent-soft)"><b>결제일 실적 확인</b>${checks.join('')}</div>` : '';
-  return `<div class="top"><h1>카드</h1></div><div class="wrap">${checkCard}${billsCard(false)}${fillCard}${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
+  return `<div class="top"><h1>카드</h1></div><div class="wrap">${checkCard}${benSummaryCard(cards)}${billsCard(false)}${fillCard}${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
 }
 
 function openCardDetail(id, pv0) {
   const a = S.amap.get(id);
-  let off = pv0 === 'prev' ? -1 : 0; // 0 = 이번 기간, -1 = 지난 기간 ...
+  let off = pv0 === 'prev' ? -1 : Math.min(0, Number(pv0) || 0); // 0 = 이번 기간, -1 = 지난 기간 ...
   const view = () => {
     const i = cardInfo(a);
     const sd = i.cs.perfStartDay || 1;
@@ -3384,6 +3420,7 @@ document.addEventListener('click', async e => {
     case 'flow': S.flow = t.dataset.v; S._keepScroll = true; render(); break;
     case 'selday': S.selDay = S.selDay === t.dataset.v ? null : t.dataset.v; S._keepScroll = true; render(); break;
     case 'review': openReview(); break;
+    case 'bsnav': S.benOff = Math.min(0, (S.benOff || 0) + Number(t.dataset.v)); render(); break;
     case 'oldretry': oldRetry = 0; loadOld(); render(); break;
     case 'search': openSearch(); if (!S.oldLoaded) ensureOld(); break;
     case 'filter': openFilter(); break;
