@@ -5,8 +5,8 @@ import {
   collection, doc, onSnapshot, setDoc, deleteDoc, writeBatch, runTransaction,
   query, where, documentId, getDocsFromCache, getDocsFromServer,
 } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import * as C from './core.js?v=46';
-import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=46';
+import * as C from './core.js?v=47';
+import { CARD_PRESETS, presetFor, upgradePresets, presetFields } from './presets.js?v=47';
 
 const { won, esc, pad, rid } = C;
 
@@ -64,7 +64,7 @@ const userPath = () => `users/${S.user.uid}`;
 const cfgRef = () => doc(db, `${userPath()}/config/main`);
 const metaRef = () => doc(db, `${userPath()}/config/meta`);     // 최신 앱 버전 기록 (옛 화면이 설정 덮어쓰기 못 하게)
 const bakRef = () => doc(db, `${userPath()}/config/cardbak`);   // 카드 혜택 백업
-const APP_VER = 46, APP_DATE = '2026-12-22';
+const APP_VER = 47, APP_DATE = '2026-12-22';
 const monthRef = ym => doc(db, `${userPath()}/months/${ym}`);
 const monthsCol = () => collection(db, `${userPath()}/months`);
 const oldRef = () => doc(db, `${userPath()}/config/oldsum`);   // 옛날 기록 요약 (잔액 출발점·월 목록)
@@ -82,12 +82,13 @@ function defaultCfg() {
 
 // ---------------- 공통 ----------------
 let toastTimer;
-function toast(msg) {
+function toast(msg, opt = {}) {
   const t = document.getElementById('toast');
   t.textContent = msg;
+  t.classList.toggle('warn', !!opt.warn);
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => t.classList.remove('show'), opt.ms || 2200);
 }
 const assetName = id => (S.amap.get(id) || {}).name || '(삭제된 자산)';
 const activeAssets = () => S.cfg.assets.filter(a => !a.closed).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
@@ -629,6 +630,7 @@ function viewList() {
     <button class="iconbtn ${fOn ? 'on' : ''}" data-act="filter" title="필터">⏷</button>
   </div>
   <div class="wrap">
+    ${+C.todayStr().slice(8) <= 7 && !S.mrSeen ? `<button class="rvbtn" data-act="monthreport" style="background:var(--accent-soft)">🧾 <b>${+C.addMonths(C.todayStr().slice(0, 7), -1).slice(5)}월 결산 보기</b><span class="muted">지난달 수입·지출·예산·카드 혜택 ›</span></button>` : ''}
     <div class="seg full" style="margin-bottom:10px">${LIST_MODES.map(([k, n]) => `<button class="${mode === k ? 'on' : ''}" data-act="listmode" data-v="${k}">${n}</button>`).join('')}</div>
     <div class="card">
       ${fOn ? '' : `<div class="row between" style="margin-bottom:8px"><span class="muted">${flowOn ? '통장에서 실제로 나간 돈 기준' : '카드를 쓴 날 기준'}</span><div class="seg"><button class="${!flowOn ? 'on' : ''}" data-act="flow" data-v="use">쓴 날</button><button class="${flowOn ? 'on' : ''}" data-act="flow" data-v="cash">통장</button></div></div>`}
@@ -738,6 +740,7 @@ function viewStats() {
     <div class="seg"><button class="${S.statMode === 'month' ? 'on' : ''}" data-act="statmode" data-v="month">월</button><button class="${S.statMode === 'year' ? 'on' : ''}" data-act="statmode" data-v="year">연</button></div>
   </div>
   <div class="wrap">
+    <div class="rvgrid"><button class="rvbtn" data-act="monthreport">🧾 <b>${+C.addMonths(C.todayStr().slice(0, 7), -1).slice(5)}월 결산</b><span class="muted">수입·지출·예산 ›</span></button><button class="rvbtn" data-act="recurring">🔁 <b>정기결제</b><span class="muted">매달 나가는 돈 ›</span></button></div>
     <button class="rvbtn" data-act="review">📅 <b>${S.all.length ? +C.todayStr().slice(0, 4) - +S.all[S.all.length - 1].t.slice(0, 4) + 1 : ''}년 돌아보기</b><span class="muted">연도별 흐름 · 많이 쓴 곳 · 기록 하이라이트 ›</span></button>
     <div class="row" style="margin-bottom:10px;gap:8px"><div class="seg full grow">${[['stat', '통계'], ['budget', '예산'], ['memo', '내용']].map(([k, n]) => `<button class="${S.statTab === k ? 'on' : ''}" data-act="stattab" data-v="${k}">${n}</button>`).join('')}</div><button class="btn sm sub" data-act="statcopy">복사</button></div>
     ${S.statTab === 'budget' ? '' : `<div class="kindtabs"><button class="${kind === 'i' ? 'on inc' : ''}" data-act="statkind" data-v="i">수입 <b class="num">${won(sum.inc)}</b>원</button><button class="${kind === 'e' ? 'on exp' : ''}" data-act="statkind" data-v="e">지출 <b class="num">${won(sum.exp)}</b>원</button></div>`}
@@ -1037,6 +1040,16 @@ function budgetCalc(from, to, factor) {
   const spentAll = S.all.filter(r => r.k === 'e' && cats.has(r.c) && inRange(r, from, to)).reduce((s, r) => s + r.amt, 0);
   const total = (Number(S.cfg.budgetTotal) || items.reduce((s, x) => s + x.b.amount, 0)) * factor;
   return { items, total, spentAll, left: total - spentAll, pct: total ? spentAll / total * 100 : 0 };
+}
+// 저장할 때: 그 분류가 들어간 예산이 얼마나 남았는지 알려줌
+function budgetToast(rec, done) {
+  const b = rec && rec.k === 'e' && rec.amt > 0 && (S.cfg.budgets || []).find(x => (x.cats || []).includes(rec.c) && x.amount > 0);
+  if (!b) { toast(done); return; }
+  const [from, to] = monthRange(rec.t.slice(0, 7));
+  const spent = S.all.filter(r => r.k === 'e' && b.cats.includes(r.c) && inRange(r, from, to)).reduce((t, r) => t + r.amt, 0);
+  const left = b.amount - spent;
+  if (left < 0) toast(`${done} · ${b.name} 예산 ${won(-left)}원 넘었어요`, { warn: true, ms: 3500 });
+  else toast(`${done} · ${b.name} 예산 ${Math.round(spent / b.amount * 100)}% 썼어요 · 남은 ${won(left)}원`, { ms: 3200 });
 }
 function todayPct(R) {
   if (!R.cur) return null;
@@ -1386,6 +1399,130 @@ function cardInfo(a) {
   const benPrev = C.calcBenefits(S.all, a, prev, perfPrev2);
   return { cs, cur, prev, perfCur, perfPrev, pCur, pPrev, benCur, benPrev };
 }
+// ---------- 할부 현황 ----------
+const INST_END = /\s\((\d{1,2})\/(\d{1,2})\)\s*$/; // 내용 끝 ' (2/5)' (날짜 메모 'CU(10/31)'는 제외)
+function installments() {
+  const today = C.todayStr(), groups = new Map();
+  for (const r of S.all) {
+    if (r.k !== 'e') continue;
+    const m = (r.m || '').match(INST_END);
+    if (!m) continue;
+    const k = +m[1], n = +m[2];
+    if (n < 2 || n > 36 || k < 1 || k > n) continue;
+    const base = r.m.replace(INST_END, '').trim();
+    const key = `${r.a}|${base}|${n}`;
+    const g = groups.get(key) || { a: r.a, base, n, recs: [] };
+    g.recs.push({ k, amt: r.amt, d: r.t.slice(0, 10) });
+    groups.set(key, g);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    const past = g.recs.filter(x => x.d <= today), fut = g.recs.filter(x => x.d > today);
+    const lastK = past.length ? Math.max(...past.map(x => x.k)) : 0;
+    if (lastK >= g.n) continue;
+    const lastPast = past.sort((x, y) => (x.d < y.d ? 1 : -1))[0];
+    if (lastPast && C.addMonths(lastPast.d.slice(0, 7), 3) < today.slice(0, 7) && !fut.length) continue; // 오래 끊긴 건 끝난 것으로
+    const per = (fut[0] || lastPast || g.recs[0]).amt;
+    const remain = g.n - lastK;
+    const remainAmt = fut.length ? fut.reduce((t, x) => t + x.amt, 0) + per * Math.max(0, remain - fut.length) : per * remain;
+    out.push({ a: g.a, base: g.base, n: g.n, k: lastK, per, remain, remainAmt });
+  }
+  return out.sort((x, y) => y.remainAmt - x.remainAmt);
+}
+function instCard() {
+  const l = installments();
+  if (!l.length) return '';
+  const next = l.reduce((t, x) => t + x.per, 0), all = l.reduce((t, x) => t + x.remainAmt, 0);
+  return `<div class="card"><div class="row between"><b>할부 현황</b><span class="muted" style="font-size:13px">남은 금액 ${won(all)}원</span></div>
+    <div class="row between" style="margin:6px 0 4px"><span class="muted">다음 달 할부금</span><b class="num exp">${won(next)}원</b></div>
+    ${l.map(x => `<div class="bsrow" style="padding-left:0;cursor:default"><span style="min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.base)}</div><div class="muted" style="font-size:12px">${esc(assetName(x.a))} · ${x.k}/${x.n}회 냄 · ${x.remain}회 남음</div></span><span class="num" style="text-align:right">${won(x.per)}<div class="muted" style="font-size:12px">남은 ${won(x.remainAmt)}</div></span></div>`).join('')}
+  </div>`;
+}
+
+// ---------- 정기결제 찾기 ----------
+const REC_CATS = /정기결제|구독|통신|보험|주거|관리비|모바일|적금|연회비|월세|교육/;
+function findRecurring() {
+  const today = C.todayStr(), ym0 = today.slice(0, 7);
+  const months = []; for (let i = 6; i >= 1; i--) months.push(C.addMonths(ym0, -i)); months.push(ym0);
+  const from = `${months[0]}-01`;
+  const norm = m => (m || '').replace(INST_END, '').replace(/\s+/g, ' ').trim();
+  const groups = new Map();
+  for (const r of S.all) {
+    if (r.k !== 'e' || r.amt <= 0 || r.t.slice(0, 10) < from || INST_END.test(r.m || '')) continue;
+    const m = norm(r.m); if (!m) continue;
+    const g = groups.get(m) || []; g.push(r); groups.set(m, g);
+  }
+  const out = [];
+  for (const [m, rs] of groups) {
+    const byM = new Map();
+    for (const r of rs) { const ym = r.t.slice(0, 7); if (!byM.has(ym)) byM.set(ym, r); }
+    if (byM.size < 3) continue;
+    const list = [...byM.values()];
+    const amts = list.map(r => r.amt).sort((a, b) => a - b), med = amts[Math.floor(amts.length / 2)];
+    const need = REC_CATS.test(list[list.length - 1].c || '') ? 3 : 4; // 정기결제·통신비 같은 분류는 3달, 나머지는 4달 이상
+    const okAmt = list.filter(r => Math.abs(r.amt - med) <= Math.max(100, med * 0.02)); // 거의 같은 금액
+    if (okAmt.length < need) continue;
+    const days = okAmt.map(r => +r.t.slice(8, 10)).sort((a, b) => a - b), dmed = days[Math.floor(days.length / 2)];
+    const okDay = okAmt.filter(r => Math.min(Math.abs(+r.t.slice(8, 10) - dmed), 31 - Math.abs(+r.t.slice(8, 10) - dmed)) <= 3);
+    if (okDay.length < need) continue;
+    if (rs.length > byM.size * 2) continue; // 한 달에 여러 번 = 정기결제 아님 (점심·커피 등)
+    const last = okDay.map(r => r.t.slice(0, 10)).sort().pop();
+    const gone = last.slice(0, 7) < C.addMonths(ym0, -1) || (last.slice(0, 7) === C.addMonths(ym0, -1) && +today.slice(8) > dmed + 5);
+    const lastRec = okDay.find(r => r.t.slice(0, 10) === last);
+    out.push({ m, amt: lastRec.amt, day: dmed, last, gone, a: lastRec.a, c: lastRec.c, n: okDay.length });
+  }
+  return out.sort((x, y) => y.amt - x.amt);
+}
+function openRecurring() {
+  openSheet('정기결제', () => {
+    const l = findRecurring();
+    if (!l.length) return '<div class="empty">최근 6개월에서 정기결제로 보이는 지출을 못 찾았어요</div>';
+    const on = l.filter(x => !x.gone), off = l.filter(x => x.gone);
+    const row = x => `<div class="rvrow" data-act="memodetail" data-v="${esc(x.m)}" style="cursor:pointer"><span style="min-width:0"><div>${esc(x.m)}</div><div class="muted" style="font-size:12px">매달 ${x.day}일쯤 · ${esc(assetName(x.a))}${x.c ? ' · ' + esc(x.c) : ''} · 마지막 ${+x.last.slice(5, 7)}/${+x.last.slice(8, 10)}</div></span><span class="num">${won(x.amt)}</span></div>`;
+    return `<div class="card"><div class="row between"><b>매달 나가는 돈</b><b class="num exp">${won(on.reduce((t, x) => t + x.amt, 0))}원</b></div>
+      <div class="muted" style="font-size:12px;margin:2px 0 6px">최근 6개월 동안 매달 비슷한 날짜에 같은 금액으로 나간 지출이에요.</div>${on.map(row).join('') || '<div class="muted">없음</div>'}</div>
+      ${off.length ? `<div class="card"><b>해지됐을 수도 있어요</b><div class="muted" style="font-size:12px;margin:2px 0 6px">최근 두 달 동안 안 나갔어요.</div>${off.map(row).join('')}</div>` : ''}`;
+  });
+}
+
+// ---------- 월말 결산 ----------
+function openMonthReport(ym0) {
+  let ym = ym0 || C.addMonths(C.todayStr().slice(0, 7), -1);
+  const el = openSheet('월말 결산', () => {
+    const ex = S.cfg.statsExclude;
+    const sumOf = (y, k) => { const [f, t] = monthRange(y); return S.all.filter(r => r.k === k && C.isCounted(r, ex) && inRange(r, f, t)).reduce((s, r) => s + r.amt, 0); };
+    const pv = C.addMonths(ym, -1);
+    const inc = sumOf(ym, 'i'), exp = sumOf(ym, 'e'), pinc = sumOf(pv, 'i'), pexp = sumOf(pv, 'e');
+    const diff = (a, b, good) => { const d = a - b; if (!b || !d) return ''; const up = d > 0; return `<span class="${(up === good) ? 'inc' : 'exp'}" style="font-size:12px"> ${up ? '▲' : '▼'}${won(Math.abs(d))}</span>`; };
+    const [f, t] = monthRange(ym);
+    const list = S.all.filter(r => r.k === 'e' && C.isCounted(r, ex) && inRange(r, f, t));
+    const byCat = new Map(), byMemo = new Map();
+    for (const r of list) { byCat.set(r.c || '분류 없음', (byCat.get(r.c || '분류 없음') || 0) + r.amt); const m = (r.m || '').trim(); if (m) byMemo.set(m, (byMemo.get(m) || 0) + r.amt); }
+    const top = mp => [...mp].sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const big = list.filter(r => r.amt > 0).sort((a, b) => b.amt - a.amt)[0];
+    const buds = (S.cfg.budgets || []).filter(b => b.amount > 0).map(b => ({ b, spent: list.filter(r => b.cats.includes(r.c)).reduce((s, r) => s + r.amt, 0) }));
+    // 카드 혜택 (카드 탭 받은 혜택과 같은 계산)
+    let disc = 0, pt = 0;
+    for (const a of S.cfg.assets.filter(a => (a.type === 'credit' || a.type === 'check') && ((a.card || {}).benefits || []).length)) {
+      const sd = a.card.perfStartDay || 1, per = C.periodOf(`${ym}-15`, sd), pp = C.prevPeriod(per, sd);
+      const b = C.calcBenefits(S.all, a, per, C.cardPerformance(S.all, a, pp).total);
+      disc += b.total; pt += b.point;
+    }
+    const cur = ym >= C.todayStr().slice(0, 7);
+    return `<div class="row between" style="margin:0 4px 10px"><button class="iconbtn" data-act="mr_nav" data-v="-1">‹</button><b>${ym.slice(0, 4)}년 ${+ym.slice(5)}월${cur ? ' (진행 중)' : ''}</b><button class="iconbtn" data-act="mr_nav" data-v="1" ${cur ? 'disabled style="opacity:.3"' : ''}>›</button></div>
+    <div class="card"><div class="rvrow"><span class="muted">수입</span><span class="num inc">${won(inc)}${diff(inc, pinc, true)}</span></div>
+      <div class="rvrow"><span class="muted">지출</span><span class="num exp">${won(exp)}${diff(exp, pexp, false)}</span></div>
+      <div class="rvrow"><b>남은 돈</b><b class="num ${inc - exp < 0 ? 'exp' : ''}">${won(inc - exp)}</b></div>
+      <div class="muted" style="font-size:12px;margin-top:4px">▲▼는 지난달(${+pv.slice(5)}월)과 비교예요.</div></div>
+    ${buds.length ? `<div class="card"><b>예산</b>${buds.map(x => { const over = x.spent > x.b.amount; return `<div class="rvrow"><span>${esc(x.b.name)} ${over ? '<span class="exp" style="font-size:12px">넘음</span>' : '<span class="inc" style="font-size:12px">지킴</span>'}</span><span class="num">${won(x.spent)} <span class="muted" style="font-size:12px">/ ${won(x.b.amount)}</span></span></div>`; }).join('')}</div>` : ''}
+    ${disc + pt > 0 ? `<div class="card"><div class="row between"><b>카드 혜택</b><b class="num inc">${won(disc + pt)}원</b></div><div class="muted" style="font-size:13px;margin-top:4px">청구할인 ${won(disc)} · 포인트 ${won(pt)} (예상)</div></div>` : ''}
+    <div class="card"><b>많이 쓴 분류</b>${top(byCat).map(([c, v]) => `<div class="rvrow"><span>${esc(c)}</span><span class="num">${won(v)} <span class="muted" style="font-size:12px">${exp ? Math.round(v / exp * 100) : 0}%</span></span></div>`).join('') || '<div class="muted">없음</div>'}
+      <div class="muted" style="margin:10px 0 2px">많이 쓴 곳</div>${top(byMemo).map(([m, v]) => `<div class="rvrow"><span>${esc(m)}</span><span class="num">${won(v)}</span></div>`).join('') || '<div class="muted">없음</div>'}</div>
+    ${big ? `<div class="card"><div class="rvrow"><span class="muted">가장 큰 지출</span><span style="text-align:right"><b class="num">${won(big.amt)}원</b><div class="muted" style="font-size:12px">${+big.t.slice(5, 7)}/${+big.t.slice(8, 10)} · ${esc(big.m || big.c || '')}</div></span></div></div>` : ''}`;
+  });
+  el._local = { mr_nav: t => { const n = C.addMonths(ym, +t.dataset.v); if (n > C.todayStr().slice(0, 7)) return; ym = n; el.querySelector('.sheetbody').innerHTML = el._draw(); } };
+}
+
 // 카드 탭 맨 위: 그 달 받은 혜택 (청구할인·포인트, 부가혜택은 따로)
 function benSummaryCard(cards) {
   const off = S.benOff || 0;
@@ -1506,7 +1643,7 @@ function viewCards() {
     return `<div class="row between" style="margin-top:8px"><span>${esc(a.name)} · ${+i.prev[0].slice(5, 7)}월분 실적 확인 ${i.pPrev.pending}건</span><button class="btn sm sub" data-act="carddetail" data-id="${a.id}" data-pv="prev">확인</button></div>`;
   }).filter(Boolean);
   const checkCard = checks.length ? `<div class="card" style="background:var(--accent-soft)"><b>결제일 실적 확인</b>${checks.join('')}</div>` : '';
-  return `<div class="top"><h1>카드</h1></div><div class="wrap">${checkCard}${benSummaryCard(cards)}${billsCard(false)}${fillCard}${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
+  return `<div class="top"><h1>카드</h1></div><div class="wrap">${checkCard}${benSummaryCard(cards)}${instCard()}${billsCard(false)}${fillCard}${blocks || '<div class="empty">사용 중인 카드가 없어요. 자산 관리에서 카드를 추가하세요.</div>'}</div>`;
 }
 
 function openCardDetail(id, pv0) {
@@ -2591,7 +2728,7 @@ function openEntry(tx, preset = {}) {
     const recs = buildRecords(rec);
     if (!keepGoing) closeSheet();
     if (recs.length > 1) await addRecords(recs, null);
-    else { await saveTx(rec, editing ? tx : null); toast(editing ? '수정했어요' : '저장했어요'); }
+    else { await saveTx(rec, editing ? tx : null); budgetToast(rec, editing ? '수정했어요' : '저장했어요'); }
     if (keepGoing) {
       f.id = rid(); f.amt = ''; f.m = ''; f.x = ''; f.tags = []; touched.c = false; touched.ben = false; f.ben = null; rep.mode = null;
       panel = 'amt'; redraw();
@@ -3420,6 +3557,8 @@ document.addEventListener('click', async e => {
     case 'flow': S.flow = t.dataset.v; S._keepScroll = true; render(); break;
     case 'selday': S.selDay = S.selDay === t.dataset.v ? null : t.dataset.v; S._keepScroll = true; render(); break;
     case 'review': openReview(); break;
+    case 'monthreport': S.mrSeen = true; openMonthReport(); break;
+    case 'recurring': openRecurring(); break;
     case 'bsnav': S.benOff = Math.min(0, (S.benOff || 0) + Number(t.dataset.v)); render(); break;
     case 'oldretry': oldRetry = 0; loadOld(); render(); break;
     case 'search': openSearch(); if (!S.oldLoaded) ensureOld(); break;

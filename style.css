@@ -383,3 +383,6 @@ body.hastabs .sheetbg:not(.notabs) .adfab { bottom: 12px; }
 .bshead { display: flex; justify-content: space-between; font-weight: 600; font-size: 14px; margin-top: 10px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .bsrow { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; padding: 6px 0 6px 8px; cursor: pointer; }
 .bsrow .muted, .bshead .muted { font-size: 12px; }
+.rvgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+.rvgrid .rvbtn { margin-bottom: 8px; }
+#toast.warn { background: #c9372c; color: #fff; }
